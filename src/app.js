@@ -1,0 +1,51 @@
+import { Hono } from 'hono';
+import { bodyLimit } from 'hono/body-limit';
+import { errorResponse, registerErrorHandlers } from './errors.js';
+
+/**
+ * 建立 Hono 實例。資料庫等相依物件由外部傳入，測試時可以替換。
+ *
+ * @param {object} deps
+ * @param {object} deps.config   loadConfig() 的結果
+ * @param {object} [deps.db]     資料庫轉接層（Day 3）
+ * @param {object} [deps.logger] 有 error() 的物件，預設 console
+ */
+export function createApp(deps) {
+  const { config, logger = console } = deps;
+  const app = new Hono();
+
+  registerErrorHandlers(app, { logger });
+
+  // 0. 把「丟出來的不是 Error」的情況（throw 'x'、Promise.reject(null)）包成 Error。
+  //    Hono 只把 Error 交給 onError，其他的會繞過它，變成轉接層回的空白 500。
+  //    這一層不是安全邊界，只是確保所有錯誤都走同一個出口。
+  app.use('*', async (c, next) => {
+    try {
+      await next();
+    } catch (thrown) {
+      throw thrown instanceof Error ? thrown : new Error('non-Error value thrown', { cause: thrown });
+    }
+  });
+
+  // ── 中介層：註冊順序就是執行順序，也就是安全邊界的順序。不要調換。──
+  //
+  // 1. 請求大小上限 —— 最前面。之後每一層都可能讀本文，
+  //    要在任何人讀之前先擋掉過大的請求，未認證的請求也一樣要擋。
+  app.use(
+    '/api/*',
+    bodyLimit({
+      maxSize: config.maxBodyBytes,
+      onError: (c) => errorResponse(c, 413),
+    }),
+  );
+  // 2. 安全標頭（Day 8）—— 在認證之前，401／403／429 的回應才會也帶著標頭。
+  // 3. 認證（Day 4）—— 預設拒絕；通過後 c.set('me', 成員)。
+  // 4. 限流（Day 4）—— 在認證之後，才有成員 ID 可以計數。
+  //    （登入等未認證端點的限流以 IP 計數，Day 5、Day 8 處理。）
+  // 5. handler。
+
+  // ── 路由。各功能模組匯出 register(app, deps)，在這裡依序掛上。──
+  app.get('/api/health', (c) => c.json({ ok: true }));
+
+  return app;
+}

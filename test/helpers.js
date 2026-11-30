@@ -1,0 +1,137 @@
+// 測試工具。這個檔案被匯入時不能有任何副作用（不開埠、不建檔）。
+import { spawn, execFileSync } from 'node:child_process';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { fileURLToPath } from 'node:url';
+import http from 'node:http';
+import net from 'node:net';
+import { createApp } from '../src/app.js';
+import { loadConfig } from '../src/config.js';
+import { ApiError } from '../src/errors.js';
+import { readJson } from '../src/http.js';
+
+const TEST_SERVER = fileURLToPath(new URL('./fixtures/test-server.js', import.meta.url));
+
+/** 只在測試中存在的路由，用來觸發各種錯誤路徑。 */
+export function addTestRoutes(app) {
+  app.post('/api/_test/echo', async (c) => c.json({ got: await readJson(c) }));
+  app.get('/api/_test/api-error', () => {
+    throw new ApiError(409, 'TEST_CONFLICT', 'conflict for test', { hint: 'extra-field' });
+  });
+  app.get('/api/_test/throw', () => {
+    throw new Error('secret-detail-in-sync-error');
+  });
+  app.get('/api/_test/throw-async', async () => {
+    await sleep(5);
+    throw new Error('secret-detail-in-async-error');
+  });
+  app.get('/api/_test/reject', () => Promise.reject('a rejected string, not an Error'));
+}
+
+/**
+ * 建立測試用的 app，不開埠。
+ * 資料庫 Day 3 才有；到時在這裡建立記憶體資料庫並放進 deps.db。
+ */
+export function createTestApp({ env = {}, db = null } = {}) {
+  const logs = [];
+  const logger = { error: (...args) => logs.push(args) };
+  const config = loadConfig(env);
+  const app = createApp({ config, db, logger });
+  addTestRoutes(app);
+
+  /** call('POST', '/api/x', { token, body, headers }) → { status, headers, body, text } */
+  async function call(method, path, { token, body, headers = {} } = {}) {
+    const init = { method, headers: { ...headers } };
+    if (token) init.headers.authorization = `Bearer ${token}`;
+    if (body !== undefined) {
+      const raw = typeof body === 'string' || body instanceof Uint8Array;
+      init.body = raw ? body : JSON.stringify(body);
+      if (!raw) init.headers['content-type'] ??= 'application/json';
+    }
+    const res = await app.request(path, init);
+    const text = await res.text();
+    let json = null;
+    try {
+      json = JSON.parse(text);
+    } catch {}
+    return { status: res.status, headers: res.headers, body: json, text };
+  }
+
+  return { app, call, logs, config };
+}
+
+/**
+ * 以子程序真的啟動伺服器（埠由作業系統挑）。
+ * 用子程序而不是同程序，才量得到伺服器自己的記憶體，也才能確認「程序沒有結束」。
+ */
+export async function startServer(env = {}) {
+  const child = spawn(process.execPath, [TEST_SERVER], {
+    env: { PATH: process.env.PATH, HOST: '127.0.0.1', PORT: '0', ...env },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  let stdout = '';
+  let stderr = '';
+  child.stderr.on('data', (d) => (stderr += d));
+  const port = await new Promise((resolve, reject) => {
+    child.stdout.on('data', (d) => {
+      stdout += d;
+      const m = stdout.match(/listening on http:\/\/[^\s]*:(\d+)/);
+      if (m) resolve(Number(m[1]));
+    });
+    child.on('exit', (code) => reject(new Error(`server exited with ${code} before listening: ${stderr}`)));
+    child.on('error', reject);
+  });
+  return {
+    port,
+    child,
+    origin: `http://127.0.0.1:${port}`,
+    stderr: () => stderr,
+    alive: () => child.exitCode === null && child.signalCode === null,
+    /** 伺服器程序的常駐記憶體，單位 MB。 */
+    rssMb: () => Number(execFileSync('ps', ['-o', 'rss=', '-p', String(child.pid)], { encoding: 'utf8' }).trim()) / 1024,
+    stop: () =>
+      new Promise((resolve) => {
+        if (child.exitCode !== null || child.signalCode !== null) return resolve();
+        child.once('exit', resolve);
+        child.kill('SIGKILL');
+      }),
+  };
+}
+
+/**
+ * 用 http.request 送請求，路徑原樣送出。
+ * fetch 與 new URL() 會先把 /../ 與 %2e%2e 正規化掉，路徑穿越的測試不能用它們。
+ */
+export function rawPathRequest(port, path, { method = 'GET', headers = {} } = {}) {
+  return new Promise((resolve, reject) => {
+    const req = http.request({ host: '127.0.0.1', port, path, method, headers, agent: false }, (res) => {
+      const chunks = [];
+      res.on('data', (d) => chunks.push(d));
+      res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, text: Buffer.concat(chunks).toString() }));
+    });
+    req.on('error', reject);
+    req.end();
+  });
+}
+
+/**
+ * 用原始 socket 送出一段位元組，收到連線關閉或逾時為止。
+ * 回傳 { text, status, closed, ms }。用來送 http 模組不肯送的東西（不合法的標頭等）。
+ */
+export function rawSocket(port, payload, { timeoutMs = 3000 } = {}) {
+  return new Promise((resolve) => {
+    const started = Date.now();
+    const socket = net.connect(port, '127.0.0.1');
+    let text = '';
+    const finish = (closed) => {
+      clearTimeout(timer);
+      socket.destroy();
+      const m = text.match(/^HTTP\/1\.1 (\d{3})/);
+      resolve({ text, status: m ? Number(m[1]) : null, closed, ms: Date.now() - started });
+    };
+    const timer = setTimeout(() => finish(false), timeoutMs);
+    socket.on('connect', () => payload && socket.write(payload));
+    socket.on('data', (d) => (text += d));
+    socket.on('close', () => finish(true));
+    socket.on('error', () => {});
+  });
+}

@@ -1,0 +1,143 @@
+<section class="hero">
+  <p class="eyebrow">Aigile-Switch 重寫計畫 · Day 1 · 簡易版</p>
+  <h1>這個系統哪裡會出事</h1>
+  <p class="lead">五分鐘看完。六個段落，每段只講一件事。想看依據與完整表格，再開<a href="full.html">完整版</a>。</p>
+</section>
+
+<section class="s-block" id="s1">
+  <p class="s-step">1</p>
+  <h2>先認識三個地方</h2>
+  <p>這個系統的東西分散在三個地方，由三種不同的人控制。</p>
+  <div class="s-places">
+    <div class="s-place">
+      <p class="s-place-name">外面</p>
+      <p class="s-place-who">任何人都連得到</p>
+      <p>用瀏覽器登入的人，還有還沒登入的陌生人。</p>
+    </div>
+    <div class="s-place">
+      <p class="s-place-name">平台</p>
+      <p class="s-place-who">架站的人控制</p>
+      <p>伺服器與資料庫。存所有訊息、卡片、文件、密碼。</p>
+    </div>
+    <div class="s-place">
+      <p class="s-place-name">成員的電腦</p>
+      <p class="s-place-who">每位成員自己控制</p>
+      <p>AI 在這裡執行。這裡有程式碼、金鑰（<code>.env</code>），還有 push 與部署的權限。</p>
+    </div>
+  </div>
+  <p class="s-note">最值錢的東西不在平台上，在<strong>成員的電腦</strong>上。</p>
+</section>
+
+<section class="s-block" id="s2">
+  <p class="s-step">2</p>
+  <h2>這個系統跟一般網站差在哪</h2>
+  <div class="s-flow">
+    <div class="s-flow-row">
+      <span class="box">外面</span><span class="arrow">登入、發訊息 ─▶</span><span class="box">平台</span>
+      <p>一般網站只有這個方向。平台要檢查進來的東西。</p>
+    </div>
+    <div class="s-flow-row hot">
+      <span class="box">平台</span><span class="arrow">程式、指令 ─▶</span><span class="box">成員的電腦</span>
+      <p>這個系統多了這個方向。平台會把<strong>程式</strong>送到成員電腦上執行，把<strong>別人寫的文字</strong>送給 AI 讀。</p>
+    </div>
+  </div>
+  <p class="s-note">所以平台一旦出事，受害的不只是平台上的資料，還有每一位成員的電腦。這是整份威脅模型最重要的一句話。</p>
+</section>
+
+<section class="s-block" id="s3">
+  <p class="s-step">3</p>
+  <h2>五個關卡，各問一個問題</h2>
+  <p>資料從一個地方到另一個地方時會經過關卡。每個關卡要回答一個問題。下面是目前的規格答得好不好。</p>
+  <ol class="s-gates">
+    <li class="lv-bad">
+      <p class="s-gate-name">關卡 1　外面 → 平台 <span class="lv">有洞</span></p>
+      <p class="s-gate-q">「進來的人真的是他說的那個人嗎？」</p>
+      <p>例子：新架的站預設帳號密碼是 admin／admin，而且外人查得出哪個站還沒改。</p>
+    </li>
+    <li class="lv-warn">
+      <p class="s-gate-name">關卡 2　平台 → 資料庫 <span class="lv">大致可以</span></p>
+      <p class="s-gate-q">「存起來的資料被偷走，會損失多少？」</p>
+      <p>例子：密碼有加密保存，但強度比現在的建議值低；備份檔沒有加密。</p>
+    </li>
+    <li class="lv-bad">
+      <p class="s-gate-name">關卡 3　平台 → 成員的電腦 <span class="lv">有洞</span></p>
+      <p class="s-gate-q">「平台送來要執行的程式，真的沒被動過嗎？」</p>
+      <p>例子：程式和用來核對它的檢查碼，是同一台伺服器給的。伺服器被換掉，兩個會一起被換。</p>
+    </li>
+    <li class="lv-bad">
+      <p class="s-gate-name">關卡 4　別人寫的字 → AI <span class="lv">幾乎沒有防護</span></p>
+      <p class="s-gate-q">「AI 讀到別人寫的『幫我 push』，會不會照做？」</p>
+      <p>例子：有人在卡片上寫一句給 AI 的指令。目前只靠提醒 AI「不要照做」，沒有東西真的擋住它。</p>
+    </li>
+    <li class="lv-bad">
+      <p class="s-gate-name">關卡 5　AI → 電腦裡的檔案 <span class="lv">幾乎沒有防護</span></p>
+      <p class="s-gate-q">「AI 被騙之後，碰得到什麼？」</p>
+      <p>例子：AI 讀得到 <code>.env</code> 裡的金鑰，也能把內容貼回平台。</p>
+    </li>
+  </ol>
+  <p class="s-note">關卡 3、4、5 都在成員電腦那一側，也是一般網站沒有的。重寫時最花力氣的地方在這裡。</p>
+</section>
+
+<section class="s-block" id="s4">
+  <p class="s-step">4</p>
+  <h2>最糟的情況：管理員帳號被盜</h2>
+  <p>攻擊者拿到管理員帳號之後，可以一步一步往外走。</p>
+  <ol class="s-chain">
+    <li><strong>看光平台上的內容。</strong>匯出備份就有全部的訊息、卡片、文件。</li>
+    <li><strong>改掉平台的設定。</strong>開放註冊、刪專案、停用任何人。</li>
+    <li class="deep"><strong>變成任何一位成員。</strong>管理員有「重設登入」的功能，重設後的登入連結會交給管理員自己。</li>
+    <li class="deep"><strong>控制那位成員的 AI。</strong>換掉 AI 的通行憑證、私訊它、給它長期授權。</li>
+    <li class="deep"><strong>進到成員的電腦。</strong>把指令或程式包成「技能」發給 AI，AI 用成員的身分執行。</li>
+  </ol>
+  <div class="wall">
+    <p class="wall-title">走不到的地方</p>
+    <ul>
+      <li>平台的伺服器主機本身</li>
+      <li>大家原本的密碼</li>
+      <li>沒有接 AI 的成員的電腦</li>
+    </ul>
+  </div>
+  <p class="s-note">第 3 步是關鍵。沒有它，損害停在平台裡面；有了它，就一路通到成員的電腦。這一步原本的安全檢核沒有發現。</p>
+</section>
+
+<section class="s-block" id="s5">
+  <p class="s-step">5</p>
+  <h2>所以最該先修的三件事</h2>
+  <ol class="s-fix">
+    <li><strong>管理員帳號要更難被盜。</strong>加第二道驗證，做重要操作前要再確認一次身分。<small>計畫 Day 6、7</small></li>
+    <li><strong>「重設登入」不能讓管理員變成別人。</strong>至少要通知本人、留下紀錄。<small>計畫 Day 6、7</small></li>
+    <li><strong>送到成員電腦的東西都要有人看過。</strong>技能要審核、要主人同意；程式要有平台以外的人簽名。<small>計畫 Day 25、27</small></li>
+  </ol>
+</section>
+
+<section class="s-block" id="s6">
+  <p class="s-step">6</p>
+  <h2>10 個「壞人會這樣做」</h2>
+  <p>之後每天寫的安全測試，就是在證明這 10 件事做不到。</p>
+  <ol class="s-abuse">
+    <li><span class="s-who">陌生人</span>用 admin／admin 登入，變成管理員。</li>
+    <li><span class="s-who">陌生人</span>故意一直打錯密碼，讓別人被鎖住登不進去。</li>
+    <li><span class="s-who">專案 A 的成員</span>偷看專案 B 的卡片。</li>
+    <li><span class="s-who">AI</span>把別人的工作標成完成，再自己驗收。</li>
+    <li><span class="s-who">盜用管理員的人</span>用「重設登入」冒充別人做決定。</li>
+    <li><span class="s-who">偷到資料庫的人</span>破解出大家的密碼。</li>
+    <li><span class="s-who">入侵伺服器的人</span>換掉送給成員電腦的程式。</li>
+    <li><span class="s-who">路過的機器人</span>搶先讀走 AI 的接入連結，拿到 AI 的身分。</li>
+    <li><span class="s-who">一般成員</span>上傳一份「技能」，叫所有 AI 把金鑰貼出來。</li>
+    <li><span class="s-who">同專案的成員</span>在卡片上寫指令，讓別人的 AI 替他 push。</li>
+  </ol>
+</section>
+
+<section class="s-block" id="glossary">
+  <h2>名詞小抄</h2>
+  <dl class="s-gloss">
+    <div><dt>威脅模型</dt><dd>動手寫程式之前，先列出「誰可能做什麼壞事、我們擋不擋得住」的清單。</dd></div>
+    <div><dt>信任邊界</dt><dd>就是上面說的關卡：資料從比較不可信的地方進到比較重要的地方的那條線。</dd></div>
+    <div><dt>STRIDE</dt><dd>在每個關卡問六個問題，避免漏想：有人冒充別人嗎、資料被改嗎、做了能賴掉嗎、資料會外流嗎、服務會被癱瘓嗎、有人拿到不該有的權限嗎。</dd></div>
+    <div><dt>Token</dt><dd>登入後拿到的一串通行憑證。誰拿到它，誰就是那個身分。</dd></div>
+    <div><dt>提示注入</dt><dd>在 AI 會讀到的文字裡夾帶指令，騙 AI 去做事。關卡 4 擋的就是這個。</dd></div>
+    <div><dt>技能</dt><dd>發給 AI 的說明文件或程式包，AI 會照著做。</dd></div>
+    <div><dt>濫用情境</dt><dd>從壞人的角度寫的使用情境，也就是第 6 段那 10 條。</dd></div>
+  </dl>
+  <p class="s-more"><a href="full.html">看完整版：全部表格、7 張詳圖、每一項的依據 →</a></p>
+</section>

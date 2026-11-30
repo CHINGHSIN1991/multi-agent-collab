@@ -1,0 +1,54 @@
+// 集中讀環境變數。數值不合法就丟 ConfigError，由進入點拒絕啟動；
+// 不默默改用預設值，否則打錯字的設定會在沒人知道的情況下失效。
+
+export class ConfigError extends Error {
+  constructor(message) {
+    super(message);
+    this.name = 'ConfigError';
+  }
+}
+
+function readInt(env, name, { def, min, max }) {
+  const raw = env[name];
+  if (raw === undefined || raw === '') return def;
+  // 只接受純十進位整數。Number('1e3')、Number('0x10')、parseInt('30abc') 都會「成功」，所以不用它們。
+  if (!/^\d{1,15}$/.test(raw)) {
+    throw new ConfigError(`${name} must be an integer, got ${JSON.stringify(raw)}`);
+  }
+  const value = Number(raw);
+  if (value < min || value > max) {
+    throw new ConfigError(`${name} must be between ${min} and ${max}, got ${value}`);
+  }
+  return value;
+}
+
+function readHost(env, name, def) {
+  const raw = env[name];
+  if (raw === undefined || raw === '') return def;
+  // IPv4、IPv6 或主機名稱會用到的字元；擋掉空白、斜線、控制字元等明顯的錯字。
+  if (!/^[A-Za-z0-9.:_-]{1,255}$/.test(raw)) {
+    throw new ConfigError(`${name} is not a valid address, got ${JSON.stringify(raw)}`);
+  }
+  return raw;
+}
+
+export function loadConfig(env = process.env) {
+  const maxBodyMb = readInt(env, 'MAX_BODY_MB', { def: 26, min: 1, max: 1024 });
+  const config = {
+    // 預設只綁定本機。要對外提供時明確設 HOST=0.0.0.0（或放在反向代理後面，見 Day 8）。
+    host: readHost(env, 'HOST', '127.0.0.1'),
+    // 0 代表由作業系統挑一個空的埠（測試用）。
+    port: readInt(env, 'PORT', { def: 3000, min: 0, max: 65535 }),
+    maxBodyBytes: maxBodyMb * 1024 * 1024,
+    // 收完全部標頭的期限。
+    headersTimeoutMs: readInt(env, 'HEADERS_TIMEOUT_MS', { def: 15_000, min: 1000, max: 600_000 }),
+    // 收完整個請求（含本文）的期限。
+    requestTimeoutMs: readInt(env, 'REQUEST_TIMEOUT_MS', { def: 120_000, min: 1000, max: 3_600_000 }),
+    // Node 多久檢查一次上面兩個期限。實際切斷的時間最多會晚這麼久。
+    connectionsCheckIntervalMs: readInt(env, 'CONNECTIONS_CHECK_INTERVAL_MS', { def: 5000, min: 100, max: 60_000 }),
+  };
+  if (config.headersTimeoutMs > config.requestTimeoutMs) {
+    throw new ConfigError('HEADERS_TIMEOUT_MS must not be greater than REQUEST_TIMEOUT_MS');
+  }
+  return Object.freeze(config);
+}

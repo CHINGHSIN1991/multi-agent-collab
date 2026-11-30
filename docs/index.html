@@ -1,0 +1,351 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>威脅模型與濫用情境（簡易版）</title>
+<style>
+:root {
+  color-scheme: light dark;
+  --bg: #f6f5f1; --surface: #ffffff; --zone: #eeece5; --ink: #1c1d21; --muted: #5a5e69;
+  --line: #dcd9cf; --line-strong: #8d8f98; --accent: #1f4e79; --on-accent: #ffffff;
+  --bad: #b3261e; --bad-bg: #fbe7e4; --warn: #7a5200; --warn-bg: #fdf0cf; --ok: #1b6b3a; --ok-bg: #e1f2e6;
+  --tag-s: #e4ebf3; --tag-g: #f3e3f1; --tag-a: #e6efe2;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #14161a; --surface: #1c1f25; --zone: #20242b; --ink: #e8e7e2; --muted: #a2a6af;
+    --line: #333842; --line-strong: #6f7480; --accent: #8fbcee; --on-accent: #10141a;
+    --bad: #ff9d94; --bad-bg: #43201d; --warn: #f2c46b; --warn-bg: #3d300f; --ok: #7fd3a0; --ok-bg: #17372a;
+    --tag-s: #26313f; --tag-g: #3a2a39; --tag-a: #27352a;
+  }
+}
+* { box-sizing: border-box; }
+html { scroll-padding-top: 4rem; }
+body {
+  margin: 0; background: var(--bg); color: var(--ink);
+  font: 1rem/1.75 system-ui, -apple-system, "PingFang TC", "Noto Sans TC", "Microsoft JhengHei", sans-serif;
+}
+main { max-width: 68rem; margin: 0 auto; padding: 0 1rem 4rem; }
+a { color: var(--accent); text-underline-offset: 0.2em; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+code { font: 0.9em ui-monospace, SFMono-Regular, Menlo, monospace; background: var(--zone); padding: 0.1em 0.3em; border-radius: 4px; overflow-wrap: anywhere; }
+.skip { position: absolute; left: -999rem; }
+.skip:focus { left: 1rem; top: 0.5rem; z-index: 10; background: var(--surface); padding: 0.4rem 0.8rem; }
+
+.top { position: sticky; top: 0; z-index: 5; background: var(--surface); border-bottom: 1px solid var(--line); }
+.top nav { max-width: 68rem; margin: 0 auto; padding: 0.6rem 1rem; display: flex; gap: 1.25rem; flex-wrap: wrap; }
+.top a { font-weight: 600; text-decoration: none; }
+.top a:hover { text-decoration: underline; }
+
+.hero { padding: 2.5rem 0 1rem; }
+.eyebrow { margin: 0; color: var(--muted); font-size: 0.9rem; letter-spacing: 0.04em; }
+h1 { font-size: clamp(1.8rem, 4vw, 2.6rem); line-height: 1.25; margin: 0.3rem 0 0.8rem; text-wrap: balance; }
+.lead { max-width: 44rem; font-size: 1.1rem; color: var(--muted); margin: 0 0 1.5rem; }
+.figlist, .toc { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 0.9rem 1.2rem; }
+.figlist p { margin: 0 0 0.3rem; font-weight: 700; }
+.figlist ol, .toc ul { margin: 0; padding-left: 1.3rem; columns: 2 18rem; column-gap: 2rem; }
+.figlist ol { list-style: none; padding-left: 0; counter-reset: fig; }
+.figlist li { counter-increment: fig; }
+.figlist li::before { content: "圖 " counter(fig) "　"; color: var(--muted); }
+
+article { margin-top: 3rem; }
+.doc-title { font-size: 1.9rem; border-bottom: 3px solid var(--ink); padding-bottom: 0.3rem; margin: 0 0 1rem; }
+h3 { font-size: 1.4rem; margin: 3rem 0 0.8rem; padding-top: 0.5rem; border-top: 1px solid var(--line); text-wrap: balance; }
+h4 { font-size: 1.12rem; margin: 2.2rem 0 0.6rem; }
+article > p, article > ul { max-width: 46rem; }
+li { margin: 0.25rem 0; }
+
+.table-wrap, .svg-wrap { overflow-x: auto; margin: 1rem 0; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); }
+table { border-collapse: collapse; width: 100%; font-size: 0.92rem; line-height: 1.6; }
+table.wide { min-width: 58rem; }
+th, td { padding: 0.55rem 0.7rem; text-align: left; vertical-align: top; border-bottom: 1px solid var(--line); }
+tbody tr:last-child > * { border-bottom: 0; }
+thead th { background: var(--zone); white-space: nowrap; font-size: 0.86rem; }
+tbody th { font-weight: 600; white-space: nowrap; }
+table.compact th, table.compact td { padding: 0.3rem 0.7rem; }
+
+.tag { display: inline-block; font: 600 0.78em/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; padding: 0 0.4em; border-radius: 4px; white-space: nowrap; color: var(--ink); }
+.tag-s { background: var(--tag-s); } .tag-g { background: var(--tag-g); outline: 1px dashed var(--line-strong); } .tag-a { background: var(--tag-a); }
+
+.lv { display: block; font-weight: 700; font-size: 0.86rem; }
+.lv-bad { background: var(--bad-bg); } .lv-bad .lv, .key.lv-bad { color: var(--bad); }
+.lv-warn { background: var(--warn-bg); } .lv-warn .lv, .key.lv-warn { color: var(--warn); }
+.lv-ok { background: var(--ok-bg); } .lv-ok .lv, .key.lv-ok { color: var(--ok); }
+
+.fig { margin: 1.5rem 0 2.5rem; padding: 0; border: 1px solid var(--line-strong); border-radius: 12px; background: var(--surface); overflow: hidden; }
+.fig-body { padding: 1rem; }
+.fig-body .table-wrap, .fig-body .svg-wrap { margin: 0 0 0.8rem; }
+.fig-body > :last-child { margin-bottom: 0; }
+figcaption { border-top: 1px solid var(--line); background: var(--zone); padding: 0.9rem 1.2rem 1rem; font-size: 0.94rem; }
+figcaption p { margin: 0.3rem 0; } figcaption ul { margin: 0.3rem 0 0; padding-left: 1.2rem; }
+.fig-title { font-size: 1.05rem; font-weight: 700; }
+.fig-no { display: inline-block; margin-right: 0.6em; padding: 0 0.5em; border-radius: 4px; background: var(--ink); color: var(--bg); font-size: 0.85em; }
+
+/* 圖 1、圖 3 */
+.matrix td.off { color: var(--muted); text-align: center; }
+.matrix td.on { background: var(--tag-s); font-size: 0.86rem; }
+.heat td { min-width: 6.5rem; }
+.heat .ids { display: flex; flex-wrap: wrap; gap: 0.2rem; margin-top: 0.2rem; }
+.heat tbody th { white-space: normal; min-width: 9rem; }
+.sub { display: block; font-weight: 400; font-size: 0.82rem; color: var(--muted); }
+.legend { font-size: 0.86rem; color: var(--muted); margin: 0; }
+.key { display: inline-block; font-weight: 700; padding: 0 0.5em; border-radius: 4px; margin: 0 0.3em 0 0.9em; }
+.legend .tag { margin: 0 0.3em 0 0.9em; } .legend .key:first-child { margin-left: 0; }
+
+/* 圖 2 */
+.dfd { display: block; min-width: 760px; width: 100%; height: auto; font-family: inherit; }
+.dfd .zone { fill: var(--zone); stroke: var(--line); }
+.dfd .zone-title { fill: var(--muted); font-size: 14px; font-weight: 700; }
+.dfd .node { fill: var(--surface); stroke: var(--ink); stroke-width: 1.5; }
+.dfd .node.store { stroke-dasharray: none; stroke: var(--line-strong); }
+.dfd .node-name { fill: var(--ink); font-size: 14.5px; font-weight: 700; }
+.dfd .node-sub { fill: var(--muted); font-size: 12px; }
+.dfd .flow { stroke: var(--ink); stroke-width: 1.6; }
+.dfd .flow.hot { stroke: var(--bad); stroke-width: 2.4; }
+.dfd .arrhead { fill: var(--ink); } .dfd .arrhead.hot { fill: var(--bad); }
+.dfd .badge circle { fill: var(--surface); stroke: var(--ink); stroke-width: 1.5; }
+.dfd .badge text { fill: var(--ink); font-size: 15px; font-weight: 700; }
+.dfd .badge.hot circle { fill: var(--bad); stroke: var(--bad); } .dfd .badge.hot text { fill: var(--surface); }
+.dfd .boundary line { stroke: var(--bad); stroke-width: 2; stroke-dasharray: 7 6; }
+.dfd .blabel rect { fill: var(--bad); } .dfd .blabel text { fill: var(--surface); font-size: 13px; font-weight: 700; }
+
+/* 圖 4 */
+.dir { display: grid; grid-template-columns: repeat(auto-fit, minmax(19rem, 1fr)); gap: 1rem; }
+.dir-panel { border: 1px solid var(--line); border-radius: 10px; padding: 0.9rem 1rem; }
+.dir-panel.hot { border: 2px solid var(--bad); }
+.dir-head { margin: 0 0 0.7rem; font-weight: 700; }
+.dir-row { display: flex; align-items: center; gap: 0.5rem; flex-wrap: wrap; }
+.box { border: 1.5px solid var(--ink); border-radius: 8px; padding: 0.4rem 0.8rem; font-weight: 700; text-align: center; }
+.box small { display: block; font-weight: 400; font-size: 0.8rem; color: var(--muted); }
+.box.trusted { background: var(--zone); }
+.arrow { flex: 1; text-align: center; font-size: 0.88rem; white-space: nowrap; }
+.dir-panel.hot .arrow { color: var(--bad); font-weight: 700; }
+.dir-note { margin: 0.7rem 0 0; font-size: 0.9rem; color: var(--muted); }
+.threat-list { list-style: none; padding: 0; margin: 1rem 0 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(19rem, 1fr)); gap: 0.4rem 1rem; font-size: 0.92rem; }
+.threat-list li { margin: 0; padding: 0.4rem 0.7rem; border-left: 3px solid var(--line-strong); background: var(--zone); border-radius: 0 6px 6px 0; }
+
+/* 圖 5 */
+.chain { list-style: none; margin: 0; padding: 0; }
+.chain-step { display: grid; grid-template-columns: 2.6rem minmax(0, 1fr) minmax(0, 1.2fr); gap: 0 1rem; padding: 0.9rem 0.9rem 0.9rem 0; margin: 0; border-left: 6px solid var(--line-strong); border-bottom: 1px solid var(--line); }
+.chain-step.deep { border-left-color: var(--bad); }
+.chain-no { justify-self: center; width: 2rem; height: 2rem; border-radius: 50%; background: var(--ink); color: var(--bg); font-weight: 700; display: grid; place-items: center; margin-left: 0.6rem; }
+.chain-step.deep .chain-no { background: var(--bad); color: var(--surface); }
+.chain-main p { margin: 0; } .chain-title { font-weight: 700; font-size: 1.05rem; }
+.chain-meta { margin: 0; font-size: 0.9rem; display: grid; gap: 0.4rem; }
+.chain-meta dt { font-weight: 700; font-size: 0.8rem; color: var(--muted); } .chain-meta dd { margin: 0; }
+.wall { margin-top: 1rem; border: 2px solid var(--ok); border-radius: 10px; padding: 0.7rem 1rem; background: var(--ok-bg); }
+.wall-title { margin: 0; font-weight: 700; color: var(--ok); } .wall ul { margin: 0.3rem 0 0; padding-left: 1.2rem; }
+@media (max-width: 44rem) { .chain-step { grid-template-columns: 2.6rem minmax(0, 1fr); } .chain-meta { grid-column: 2; margin-top: 0.6rem; } }
+
+/* 圖 6、圖 7 */
+.cmp { display: grid; grid-template-columns: repeat(auto-fit, minmax(13rem, 1fr)); gap: 0.8rem; }
+.cmp-col { border: 1px solid var(--line); border-radius: 10px; padding: 0.8rem 1rem; }
+.cmp-col.mid { border: 2px solid var(--ink); }
+.cmp-title { margin: 0; font-weight: 700; } .cmp-sub { margin: 0; font-size: 0.86rem; color: var(--muted); min-height: 1.5em; }
+.cmp-ids { margin: 0.6rem 0 0.3rem; display: flex; flex-wrap: wrap; gap: 0.3rem; } .cmp-count { margin: 0; font-size: 0.86rem; color: var(--muted); }
+.strip-head { margin: 0 0 0.4rem; font-weight: 700; } .strip + .strip-head { margin-top: 1.2rem; }
+.strip { display: grid; grid-template-columns: repeat(auto-fit, minmax(9.5rem, 1fr)); gap: 0.5rem; }
+.strip.days { grid-template-columns: repeat(auto-fit, minmax(6.5rem, 1fr)); }
+.strip-cell { border: 1px solid var(--line); border-radius: 8px; padding: 0.5rem 0.7rem; }
+.strip-cell.late { border: 2px solid var(--line-strong); }
+.strip-cell p { margin: 0; display: flex; flex-wrap: wrap; gap: 0.25rem; }
+.strip-key { font-weight: 700; display: block !important; } .strip-key small { display: block; font-weight: 400; font-size: 0.8rem; color: var(--muted); }
+
+footer { border-top: 1px solid var(--line); padding: 1.5rem 1rem; text-align: center; color: var(--muted); font-size: 0.88rem; }
+@media print { .top { position: static; } .fig { break-inside: avoid; } }
+
+/* 簡易版 */
+.simple { max-width: 46rem; font-size: 1.08rem; }
+.simple h2 { font-size: 1.6rem; line-height: 1.3; margin: 0 0 0.6rem; text-wrap: balance; }
+.s-block { margin-top: 3.5rem; }
+.s-step { margin: 0 0 0.4rem; width: 2.4rem; height: 2.4rem; border-radius: 50%; background: var(--ink); color: var(--bg); font-weight: 700; font-size: 1.2rem; display: grid; place-items: center; }
+.s-note { margin: 1.2rem 0 0; padding: 0.8rem 1rem; border-left: 5px solid var(--accent); background: var(--surface); border-radius: 0 8px 8px 0; font-weight: 600; }
+.s-places { display: grid; grid-template-columns: repeat(auto-fit, minmax(12rem, 1fr)); gap: 0.8rem; margin-top: 1rem; }
+.s-place { background: var(--surface); border: 1.5px solid var(--line-strong); border-radius: 12px; padding: 0.9rem 1rem; }
+.s-place:last-child { border: 2.5px solid var(--bad); }
+.s-place p { margin: 0; font-size: 0.95rem; }
+.s-place .s-place-name { font-size: 1.3rem; font-weight: 700; }
+.s-place .s-place-who { color: var(--muted); font-size: 0.86rem; margin-bottom: 0.5rem; }
+.s-flow { display: grid; gap: 0.8rem; margin-top: 1rem; }
+.s-flow-row { display: flex; flex-wrap: wrap; align-items: center; gap: 0.6rem; background: var(--surface); border: 1.5px solid var(--line); border-radius: 12px; padding: 0.9rem 1rem; }
+.s-flow-row.hot { border: 2.5px solid var(--bad); }
+.s-flow-row .arrow { flex: 0 1 auto; font-weight: 700; }
+.s-flow-row.hot .arrow { color: var(--bad); }
+.s-flow-row p { flex-basis: 100%; margin: 0.3rem 0 0; font-size: 0.97rem; }
+.s-gates, .s-chain, .s-fix, .s-abuse { list-style: none; padding: 0; margin: 1rem 0 0; display: grid; gap: 0.7rem; }
+.s-gates li { margin: 0; border-radius: 12px; padding: 0.9rem 1.1rem; border: 1px solid var(--line); }
+.s-gates p { margin: 0; font-size: 0.97rem; }
+.s-gates .s-gate-name { font-weight: 700; display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0.5rem; }
+.s-gates .lv { display: inline; font-size: 0.95rem; }
+.s-gates .s-gate-q { font-size: 1.15rem; font-weight: 700; margin: 0.3rem 0; }
+.s-chain { counter-reset: c; gap: 0; }
+.s-chain li { counter-increment: c; margin: 0; padding: 0.8rem 1rem 0.8rem 3.6rem; position: relative; background: var(--surface); border-left: 6px solid var(--line-strong); border-bottom: 1px solid var(--line); }
+.s-chain li.deep { border-left-color: var(--bad); }
+.s-chain li::before { content: counter(c); position: absolute; left: 0.9rem; top: 0.75rem; width: 1.9rem; height: 1.9rem; border-radius: 50%; background: var(--ink); color: var(--bg); font-weight: 700; display: grid; place-items: center; }
+.s-chain li.deep::before { background: var(--bad); color: var(--surface); }
+.s-fix { counter-reset: f; }
+.s-fix li { counter-increment: f; margin: 0; background: var(--surface); border: 1.5px solid var(--line-strong); border-radius: 12px; padding: 0.9rem 1.1rem; }
+.s-fix li::before { content: "第 " counter(f) " 件　"; color: var(--muted); font-size: 0.86rem; display: block; }
+.s-fix small { display: block; color: var(--muted); margin-top: 0.2rem; }
+.s-abuse { counter-reset: a; gap: 0.4rem; }
+.s-abuse li { counter-increment: a; margin: 0; background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 0.5rem 0.9rem 0.5rem 2.8rem; position: relative; }
+.s-abuse li::before { content: counter(a); position: absolute; left: 0.9rem; color: var(--muted); font-weight: 700; }
+.s-who { display: inline-block; font-weight: 700; font-size: 0.86rem; background: var(--zone); border-radius: 4px; padding: 0 0.5em; margin-right: 0.5em; }
+.s-gloss { margin: 1rem 0 0; display: grid; gap: 0.6rem; }
+.s-gloss div { background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 0.6rem 1rem; }
+.s-gloss dt { font-weight: 700; } .s-gloss dd { margin: 0; font-size: 0.97rem; }
+.s-more { margin-top: 1.5rem; font-weight: 700; }
+</style>
+</head>
+<body>
+<a class="skip" href="#s1">跳到內文</a>
+<header class="top"><nav aria-label="文件"><a href="#s3">五個關卡</a><a href="#s4">最糟的情況</a><a href="#s6">10 個壞人情境</a><a href="#glossary">名詞小抄</a><a href="full.html">完整版 →</a></nav></header>
+<main class="simple">
+<section class="hero">
+  <p class="eyebrow">Aigile-Switch 重寫計畫 · Day 1 · 簡易版</p>
+  <h1>這個系統哪裡會出事</h1>
+  <p class="lead">五分鐘看完。六個段落，每段只講一件事。想看依據與完整表格，再開<a href="full.html">完整版</a>。</p>
+</section>
+
+<section class="s-block" id="s1">
+  <p class="s-step">1</p>
+  <h2>先認識三個地方</h2>
+  <p>這個系統的東西分散在三個地方，由三種不同的人控制。</p>
+  <div class="s-places">
+    <div class="s-place">
+      <p class="s-place-name">外面</p>
+      <p class="s-place-who">任何人都連得到</p>
+      <p>用瀏覽器登入的人，還有還沒登入的陌生人。</p>
+    </div>
+    <div class="s-place">
+      <p class="s-place-name">平台</p>
+      <p class="s-place-who">架站的人控制</p>
+      <p>伺服器與資料庫。存所有訊息、卡片、文件、密碼。</p>
+    </div>
+    <div class="s-place">
+      <p class="s-place-name">成員的電腦</p>
+      <p class="s-place-who">每位成員自己控制</p>
+      <p>AI 在這裡執行。這裡有程式碼、金鑰（<code>.env</code>），還有 push 與部署的權限。</p>
+    </div>
+  </div>
+  <p class="s-note">最值錢的東西不在平台上，在<strong>成員的電腦</strong>上。</p>
+</section>
+
+<section class="s-block" id="s2">
+  <p class="s-step">2</p>
+  <h2>這個系統跟一般網站差在哪</h2>
+  <div class="s-flow">
+    <div class="s-flow-row">
+      <span class="box">外面</span><span class="arrow">登入、發訊息 ─▶</span><span class="box">平台</span>
+      <p>一般網站只有這個方向。平台要檢查進來的東西。</p>
+    </div>
+    <div class="s-flow-row hot">
+      <span class="box">平台</span><span class="arrow">程式、指令 ─▶</span><span class="box">成員的電腦</span>
+      <p>這個系統多了這個方向。平台會把<strong>程式</strong>送到成員電腦上執行，把<strong>別人寫的文字</strong>送給 AI 讀。</p>
+    </div>
+  </div>
+  <p class="s-note">所以平台一旦出事，受害的不只是平台上的資料，還有每一位成員的電腦。這是整份威脅模型最重要的一句話。</p>
+</section>
+
+<section class="s-block" id="s3">
+  <p class="s-step">3</p>
+  <h2>五個關卡，各問一個問題</h2>
+  <p>資料從一個地方到另一個地方時會經過關卡。每個關卡要回答一個問題。下面是目前的規格答得好不好。</p>
+  <ol class="s-gates">
+    <li class="lv-bad">
+      <p class="s-gate-name">關卡 1　外面 → 平台 <span class="lv">有洞</span></p>
+      <p class="s-gate-q">「進來的人真的是他說的那個人嗎？」</p>
+      <p>例子：新架的站預設帳號密碼是 admin／admin，而且外人查得出哪個站還沒改。</p>
+    </li>
+    <li class="lv-warn">
+      <p class="s-gate-name">關卡 2　平台 → 資料庫 <span class="lv">大致可以</span></p>
+      <p class="s-gate-q">「存起來的資料被偷走，會損失多少？」</p>
+      <p>例子：密碼有加密保存，但強度比現在的建議值低；備份檔沒有加密。</p>
+    </li>
+    <li class="lv-bad">
+      <p class="s-gate-name">關卡 3　平台 → 成員的電腦 <span class="lv">有洞</span></p>
+      <p class="s-gate-q">「平台送來要執行的程式，真的沒被動過嗎？」</p>
+      <p>例子：程式和用來核對它的檢查碼，是同一台伺服器給的。伺服器被換掉，兩個會一起被換。</p>
+    </li>
+    <li class="lv-bad">
+      <p class="s-gate-name">關卡 4　別人寫的字 → AI <span class="lv">幾乎沒有防護</span></p>
+      <p class="s-gate-q">「AI 讀到別人寫的『幫我 push』，會不會照做？」</p>
+      <p>例子：有人在卡片上寫一句給 AI 的指令。目前只靠提醒 AI「不要照做」，沒有東西真的擋住它。</p>
+    </li>
+    <li class="lv-bad">
+      <p class="s-gate-name">關卡 5　AI → 電腦裡的檔案 <span class="lv">幾乎沒有防護</span></p>
+      <p class="s-gate-q">「AI 被騙之後，碰得到什麼？」</p>
+      <p>例子：AI 讀得到 <code>.env</code> 裡的金鑰，也能把內容貼回平台。</p>
+    </li>
+  </ol>
+  <p class="s-note">關卡 3、4、5 都在成員電腦那一側，也是一般網站沒有的。重寫時最花力氣的地方在這裡。</p>
+</section>
+
+<section class="s-block" id="s4">
+  <p class="s-step">4</p>
+  <h2>最糟的情況：管理員帳號被盜</h2>
+  <p>攻擊者拿到管理員帳號之後，可以一步一步往外走。</p>
+  <ol class="s-chain">
+    <li><strong>看光平台上的內容。</strong>匯出備份就有全部的訊息、卡片、文件。</li>
+    <li><strong>改掉平台的設定。</strong>開放註冊、刪專案、停用任何人。</li>
+    <li class="deep"><strong>變成任何一位成員。</strong>管理員有「重設登入」的功能，重設後的登入連結會交給管理員自己。</li>
+    <li class="deep"><strong>控制那位成員的 AI。</strong>換掉 AI 的通行憑證、私訊它、給它長期授權。</li>
+    <li class="deep"><strong>進到成員的電腦。</strong>把指令或程式包成「技能」發給 AI，AI 用成員的身分執行。</li>
+  </ol>
+  <div class="wall">
+    <p class="wall-title">走不到的地方</p>
+    <ul>
+      <li>平台的伺服器主機本身</li>
+      <li>大家原本的密碼</li>
+      <li>沒有接 AI 的成員的電腦</li>
+    </ul>
+  </div>
+  <p class="s-note">第 3 步是關鍵。沒有它，損害停在平台裡面；有了它，就一路通到成員的電腦。這一步原本的安全檢核沒有發現。</p>
+</section>
+
+<section class="s-block" id="s5">
+  <p class="s-step">5</p>
+  <h2>所以最該先修的三件事</h2>
+  <ol class="s-fix">
+    <li><strong>管理員帳號要更難被盜。</strong>加第二道驗證，做重要操作前要再確認一次身分。<small>計畫 Day 6、7</small></li>
+    <li><strong>「重設登入」不能讓管理員變成別人。</strong>至少要通知本人、留下紀錄。<small>計畫 Day 6、7</small></li>
+    <li><strong>送到成員電腦的東西都要有人看過。</strong>技能要審核、要主人同意；程式要有平台以外的人簽名。<small>計畫 Day 25、27</small></li>
+  </ol>
+</section>
+
+<section class="s-block" id="s6">
+  <p class="s-step">6</p>
+  <h2>10 個「壞人會這樣做」</h2>
+  <p>之後每天寫的安全測試，就是在證明這 10 件事做不到。</p>
+  <ol class="s-abuse">
+    <li><span class="s-who">陌生人</span>用 admin／admin 登入，變成管理員。</li>
+    <li><span class="s-who">陌生人</span>故意一直打錯密碼，讓別人被鎖住登不進去。</li>
+    <li><span class="s-who">專案 A 的成員</span>偷看專案 B 的卡片。</li>
+    <li><span class="s-who">AI</span>把別人的工作標成完成，再自己驗收。</li>
+    <li><span class="s-who">盜用管理員的人</span>用「重設登入」冒充別人做決定。</li>
+    <li><span class="s-who">偷到資料庫的人</span>破解出大家的密碼。</li>
+    <li><span class="s-who">入侵伺服器的人</span>換掉送給成員電腦的程式。</li>
+    <li><span class="s-who">路過的機器人</span>搶先讀走 AI 的接入連結，拿到 AI 的身分。</li>
+    <li><span class="s-who">一般成員</span>上傳一份「技能」，叫所有 AI 把金鑰貼出來。</li>
+    <li><span class="s-who">同專案的成員</span>在卡片上寫指令，讓別人的 AI 替他 push。</li>
+  </ol>
+</section>
+
+<section class="s-block" id="glossary">
+  <h2>名詞小抄</h2>
+  <dl class="s-gloss">
+    <div><dt>威脅模型</dt><dd>動手寫程式之前，先列出「誰可能做什麼壞事、我們擋不擋得住」的清單。</dd></div>
+    <div><dt>信任邊界</dt><dd>就是上面說的關卡：資料從比較不可信的地方進到比較重要的地方的那條線。</dd></div>
+    <div><dt>STRIDE</dt><dd>在每個關卡問六個問題，避免漏想：有人冒充別人嗎、資料被改嗎、做了能賴掉嗎、資料會外流嗎、服務會被癱瘓嗎、有人拿到不該有的權限嗎。</dd></div>
+    <div><dt>Token</dt><dd>登入後拿到的一串通行憑證。誰拿到它，誰就是那個身分。</dd></div>
+    <div><dt>提示注入</dt><dd>在 AI 會讀到的文字裡夾帶指令，騙 AI 去做事。關卡 4 擋的就是這個。</dd></div>
+    <div><dt>技能</dt><dd>發給 AI 的說明文件或程式包，AI 會照著做。</dd></div>
+    <div><dt>濫用情境</dt><dd>從壞人的角度寫的使用情境，也就是第 6 段那 10 條。</dd></div>
+  </dl>
+  <p class="s-more"><a href="full.html">看完整版：全部表格、7 張詳圖、每一項的依據 →</a></p>
+</section>
+</main>
+</body>
+</html>
