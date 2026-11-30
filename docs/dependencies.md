@@ -1,0 +1,23 @@
+# 相依套件與 CI
+
+伺服器只有 `hono` 與 `@hono/node-server` 兩個相依套件。
+
+## 取捨
+
+用框架省下路由與請求處理的程式碼，換來兩個要追蹤更新與安全公告的套件。對策有三項：
+
+- 版本寫死，不用 `^`。
+- 提交 `package-lock.json`，一律用 `npm ci`。
+- `.npmrc` 設 `ignore-scripts=true`，套件的安裝腳本不會在你的電腦或 CI 上執行。
+
+## 檔案
+
+| 檔案 | 意義 |
+|---|---|
+| [package.json](../package.json) | 只列 `hono` 與 `@hono/node-server`，版本寫死（不用 `^`）。`"type": "module"` 表示全專案用 ES 模組 |
+| `package-lock.json` | 鎖定實際安裝的版本與雜湊。`npm ci` 只照它安裝，內容對不上就失敗 |
+| [.npmrc](../.npmrc) | `ignore-scripts=true`：套件的安裝腳本不執行。`save-exact=true`：之後新增的套件也不帶 `^` |
+| [.gitignore](../.gitignore) | 加了 `node_modules/` |
+| [.github/workflows/ci.yml](../.github/workflows/ci.yml) | 在 Node 22 與 24 上跑 `npm ci`、檢查 `node_modules` 只有兩項、跑測試。第三方 action 釘在完整的 commit SHA。尚未實際在 GitHub 上跑過 |
+
+CI 另外檢查 `node_modules` 裡只有 `hono` 與 `@hono` 兩項，多裝了套件就會失敗。

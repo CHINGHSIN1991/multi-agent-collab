@@ -1,0 +1,49 @@
+# 測試
+
+目前 43 個測試，其中包含 [plan/day-02-http-skeleton.md](../plan/day-02-http-skeleton.md) 列的 10 條濫用情境。原本的 30 個在 Node 22 與 24 上都跑過；程式碼審查後新增的 13 個只在 Node 24 上跑過。
+
+```sh
+npm test          # node --test "test/**/*.test.js"，約 7 秒
+```
+
+測試指令要寫出 glob：單用 `node --test` 會把 `test/` 下的 `helpers.js` 與測試用伺服器也當測試執行，然後卡住。
+
+## 檔案
+
+| 檔案 | 意義 |
+|---|---|
+| [test/helpers.js](../test/helpers.js) | 測試工具，被匯入時沒有副作用。內容見下方表格 |
+| [test/http.test.js](../test/http.test.js) | 不開埠的功能測試：健康檢查、404 格式、`ApiError`、`readJson`、大小上限、設定驗證 |
+| [test/server.test.js](../test/server.test.js) | 真的啟動伺服器：靜態檔、隱藏檔、單頁應用回退、設定錯誤或開埠失敗時拒絕啟動、`node server` 與符號連結啟動 |
+| [test/abuse/http.test.js](../test/abuse/http.test.js) | 濫用情境測試，一條對應計畫的一項 |
+| [test/fixtures/test-server.js](../test/fixtures/test-server.js) | 測試用進入點：呼叫真的 `main()`，額外掛上測試路由，並把靜態檔資料夾指到下面兩個 |
+| `test/fixtures/web/` | 假的網頁建置產物。`index.html` 的內容是 `fixture-index`，測試靠這個字串確認「回的是 index.html」；`app.js` 用來確認靜態檔拿得到 |
+| `test/fixtures/public/poll.mjs` | 假的 AI 端腳本。確認第二個靜態資料夾也有在提供，並當路徑穿越測試的對照組 |
+| `test/fixtures/public/.hidden`、`sub/.hidden`、`test/fixtures/web/.env.local` | 真的存在的隱藏檔，用來確認以「.」開頭的檔案拿不到。沒有這些檔案，`/.env` 回 404 只是因為檔案不存在，測試會空過 |
+
+## `test/helpers.js` 提供的工具
+
+| 函式 | 用途 |
+|---|---|
+| `createTestApp({ env, db })` | 建立不開埠的 app，回傳 `{ app, call, logs, config }`。`logs` 收集錯誤日誌，可以用來斷言 |
+| `call(method, path, { token, body, headers })` | 底下是 `app.request()`。回傳 `{ status, headers, body, text }` |
+| `startServer(env, { args, cwd, startTimeoutMs })` | 以子程序啟動真的伺服器，埠由作業系統挑。10 秒內沒印出「listening on」就砍掉子程序並失敗。提供 `alive()`、`rssMb()`、`stderr()`、`stop()` |
+| `rawPathRequest(port, path)` | 用 `http.request` 送出原樣的路徑，不經過正規化 |
+| `rawSocket(port, payload)` | 用原始 socket 送一段位元組，用來送 `http` 模組不肯送的東西 |
+| `addTestRoutes(app)` | 掛上只在測試中存在的 `/api/_test/*` 路由，用來觸發各種錯誤路徑 |
+
+測試用自己的 fixtures 而不是 `web/dist`，因為 `web/dist` 在 Day 15 之後是建置產物，內容會變。
+
+## 為什麼有些測試要真的啟動伺服器
+
+`app.request()` 直接呼叫 Hono，不經過 Node 的 HTTP 伺服器，所以測不到逾時、`Host` 檢查、靜態檔、分塊傳輸的實際行為。
+
+真的伺服器用**子程序**啟動，不是在測試程序裡直接 `listen`，原因有兩個：量得到伺服器自己的記憶體用量；能確認「程序沒有結束」是真的沒有結束。
+
+## 容易空過的測試
+
+- **測試工具會把路徑正規化。** `fetch` 與 `new URL()` 會先把 `/../` 與 `%2e%2e` 處理掉，伺服器收不到原本的路徑。路徑相關的測試用 `rawPathRequest()` 原樣送出。
+- **要有對照組。** 路徑穿越的測試先確認 `/poll.mjs` 拿得到；隱藏檔的測試先確認 fixtures 裡的隱藏檔真的存在。否則 404 只是因為檔案不存在。
+- **記憶體的數字會飄。** RSS 受垃圾回收時機影響，所以取多次樣看最小值，門檻（15 MB）遠小於送出的本文（30 MB）。
+
+各項防護的內容見 [http-hardening.md](http-hardening.md)。
