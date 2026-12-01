@@ -22,11 +22,28 @@ function readInt(env, name, { def, min, max }) {
   return value;
 }
 
+// 不用 node:net 的 isIP()：src/ 不匯入 node: 模組（之後要能在 Workers 上跑）。
+function isIp(raw) {
+  if (!raw.includes(':')) return /^(?:(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.){3}(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)$/.test(raw);
+  try {
+    new URL(`http://[${raw}]/`); // 借 URL 的解析器驗證 IPv6
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function readHost(env, name, def) {
   const raw = env[name];
   if (raw === undefined || raw === '') return def;
   // IPv4、IPv6 或主機名稱會用到的字元；擋掉空白、斜線、控制字元等明顯的錯字。
   if (!/^[A-Za-z0-9.:_-]{1,255}$/.test(raw)) {
+    throw new ConfigError(`${name} is not a valid address, got ${JSON.stringify(raw)}`);
+  }
+  // 長得像 IP 的必須真的是 IP（999.999.999.999 過得了上面的檢查，但綁不上去）；其餘當成主機名稱。
+  const looksLikeIp = /^[\d.]+$/.test(raw) || raw.includes(':');
+  const validHostname = /^(?!-)[A-Za-z0-9_-]{1,63}(?<!-)(\.(?!-)[A-Za-z0-9_-]{1,63}(?<!-))*\.?$/.test(raw);
+  if (looksLikeIp ? !isIp(raw) : !validHostname) {
     throw new ConfigError(`${name} is not a valid address, got ${JSON.stringify(raw)}`);
   }
   return raw;
@@ -39,6 +56,9 @@ export function loadConfig(env = process.env) {
     host: readHost(env, 'HOST', '127.0.0.1'),
     // 0 代表由作業系統挑一個空的埠（測試用）。
     port: readInt(env, 'PORT', { def: 3000, min: 0, max: 65535 }),
+    // 所有 /api/* 的本文上限，認證之前就套用，所以要小。
+    maxJsonBodyBytes: readInt(env, 'MAX_JSON_BODY_KB', { def: 1024, min: 1, max: 1024 * 1024 }) * 1024,
+    // 上傳路由的本文上限（Day 28），只能套在認證之後。
     maxBodyBytes: maxBodyMb * 1024 * 1024,
     // 收完全部標頭的期限。
     headersTimeoutMs: readInt(env, 'HEADERS_TIMEOUT_MS', { def: 15_000, min: 1000, max: 600_000 }),
@@ -49,6 +69,9 @@ export function loadConfig(env = process.env) {
   };
   if (config.headersTimeoutMs > config.requestTimeoutMs) {
     throw new ConfigError('HEADERS_TIMEOUT_MS must not be greater than REQUEST_TIMEOUT_MS');
+  }
+  if (config.maxJsonBodyBytes > config.maxBodyBytes) {
+    throw new ConfigError('MAX_JSON_BODY_KB must not be greater than MAX_BODY_MB');
   }
   return Object.freeze(config);
 }

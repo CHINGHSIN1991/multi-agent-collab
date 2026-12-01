@@ -31,10 +31,12 @@ export function createApp(deps) {
   //
   // 1. 請求大小上限 —— 最前面。之後每一層都可能讀本文，
   //    要在任何人讀之前先擋掉過大的請求，未認證的請求也一樣要擋。
+  //    用小的 JSON 上限，不是上傳用的 maxBodyBytes：分塊傳輸的本文會被緩衝到上限才拒絕，
+  //    而這一層在認證之前。Day 28 的上傳路由要讓這一層依路徑跳過，自己在認證之後掛大的上限。
   app.use(
     '/api/*',
     bodyLimit({
-      maxSize: config.maxBodyBytes,
+      maxSize: config.maxJsonBodyBytes,
       onError: (c) => errorResponse(c, 413),
     }),
   );

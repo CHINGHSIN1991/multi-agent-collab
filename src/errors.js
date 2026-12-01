@@ -20,6 +20,9 @@ export class ApiError extends Error {
    * @param {object} [extra] 額外欄位，會併進 error 物件（不能蓋掉 code 與 message）
    */
   constructor(status, code, message, extra) {
+    if (!Number.isInteger(status) || status < 400 || status > 599) {
+      throw new RangeError(`ApiError status must be an integer between 400 and 599, got ${status}`);
+    }
     super(message ?? STATUS_CODES[status]?.[1] ?? code);
     this.name = 'ApiError';
     this.status = status;
@@ -42,6 +45,8 @@ export function registerErrorHandlers(app, { logger = console } = {}) {
 
   app.onError((err, c) => {
     if (err instanceof ApiError) {
+      // 4xx 是預期中的錯誤，不寫日誌。
+      if (err.status >= 500) logger.error(`[error] ${c.req.method} ${c.req.path}`, err);
       return errorResponse(c, err.status, err.code, err.message, err.extra);
     }
     // Hono 自己丟的 HTTPException（例如內建中介層）：只取狀態碼，

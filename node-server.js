@@ -1,0 +1,132 @@
+import { serve } from '@hono/node-server';
+import { serveStatic } from '@hono/node-server/serve-static';
+import { fileURLToPath } from 'node:url';
+import { createApp } from './src/app.js';
+import { errorBody } from './src/errors.js';
+import { ConfigError, loadConfig } from './src/config.js';
+
+const ROOT = fileURLToPath(new URL('.', import.meta.url));
+
+// 有任何一段以「.」開頭。要傳解碼後的路徑，/%2eenv 才擋得到。
+const hasDotSegment = (path) => /(?:^|[\/\\])\./.test(path);
+
+// 未解碼、不含查詢字串的請求路徑。c.req.path 已經解碼，看不出原本有沒有 %。
+function rawPath(c) {
+  const url = c.env?.incoming?.url;
+  if (typeof url !== 'string') return c.req.path;
+  const q = url.indexOf('?');
+  return q === -1 ? url : url.slice(0, q);
+}
+
+/**
+ * 這個路徑可不可以回退到 index.html。條件故意訂得很嚴，否則 /.env、/..%2f..%2fetc/passwd
+ * 這類路徑（它們也「沒有副檔名」）會拿到 200。
+ * 已知限制：含 % 的網址（非 ASCII 字元）與最後一段含「.」的路由（/p/v1.2）不回退。
+ */
+export function isSpaPath(path, raw = path) {
+  if (raw.includes('%') || /\\|\/\//.test(raw) || /\\|\/\//.test(path)) return false;
+  if (hasDotSegment(path)) return false;
+  return !/\.[A-Za-z0-9]+$/.test(path.slice(path.lastIndexOf('/') + 1));
+}
+
+/**
+ * 掛上靜態檔與單頁應用的回退。只有 webRoot 與 publicRoot 裡的檔案拿得到。
+ * 一定要在所有 API 路由之後呼叫。
+ */
+export function mountStatic(app, { webRoot, publicRoot }) {
+  const isApi = (c) => c.req.path.startsWith('/api/') || c.req.path === '/api';
+  const notApi = (handler) => (c, next) => (isApi(c) ? next() : handler(c, next));
+  // serveStatic 只擋「.」與「..」兩種段，不擋隱藏檔（.env、.DS_Store）。
+  const staticFile = (root) => {
+    const serve = serveStatic({ root });
+    return (c, next) => (isApi(c) || hasDotSegment(c.req.path) ? next() : serve(c, next));
+  };
+
+  // serveStatic 自己會拒絕含 ..、反斜線、連續斜線，以及解碼後仍含 % 的路徑（落到下一層，最後變成 404）。
+  // test/abuse/http.test.js 的路徑穿越測試就是在驗證這件事。
+  app.use('*', staticFile(webRoot));
+  app.use('*', staticFile(publicRoot));
+
+  // 單頁應用的回退：符合 isSpaPath() 的網頁路徑回 index.html，由前端路由處理。
+  const spaIndex = serveStatic({ root: webRoot, path: 'index.html' });
+  app.get(
+    '*',
+    notApi((c, next) => (isSpaPath(c.req.path, rawPath(c)) ? spaIndex(c, next) : next())),
+  );
+}
+
+/**
+ * 組裝並啟動伺服器。回傳 Node 的 http.Server。
+ *
+ * @param {object} config loadConfig() 的結果
+ * @param {object} [options]
+ * @param {object} [options.logger]
+ * @param {string} [options.webRoot]      建置出的網頁，預設 web/dist
+ * @param {string} [options.publicRoot]   AI 端腳本，預設 public
+ * @param {(app) => void} [options.configureApp] 測試用：在靜態檔之前加掛路由
+ */
+export function start(config, options = {}) {
+  const { logger = console, webRoot = `${ROOT}web/dist`, publicRoot = `${ROOT}public`, configureApp } = options;
+
+  const app = createApp({ config, logger, db: null });
+  configureApp?.(app);
+  mountStatic(app, { webRoot, publicRoot });
+
+  return serve({
+    fetch: (request, env) => (hasDuplicateHost(env?.incoming) ? duplicateHostResponse() : app.fetch(request, env)),
+    port: config.port,
+    hostname: config.host,
+    // 逾時是 Node HTTP 伺服器層級的設定，框架不會替你設。
+    // 沒有它們，攻擊者可以用很慢的速度送標頭或本文，長時間佔住連線（Slowloris）。
+    serverOptions: {
+      headersTimeout: config.headersTimeoutMs,
+      requestTimeout: config.requestTimeoutMs,
+      connectionsCheckingInterval: config.connectionsCheckIntervalMs,
+    },
+  });
+}
+
+// RFC 9112 §3.2：帶多個 Host 標頭的請求必須回 400。Node 不會擋，只會留下第一個；
+// 前面有反向代理時，兩邊對「哪個 Host 才算數」看法不同就是請求走私的起點。
+// （Host 不合法或 HTTP/1.1 不帶 Host，轉接層與 Node 自己會回 400。）
+function hasDuplicateHost(incoming) {
+  const raw = incoming?.rawHeaders;
+  if (!raw) return false;
+  let count = 0;
+  for (let i = 0; i < raw.length; i += 2) {
+    if (raw[i].toLowerCase() === 'host' && ++count > 1) return true;
+  }
+  return false;
+}
+
+function duplicateHostResponse() {
+  return Response.json(errorBody('BAD_REQUEST', 'Bad request'), { status: 400 });
+}
+
+/** 讀設定並啟動；設定不合法時印出原因並以代碼 1 結束。 */
+export function main(options) {
+  let config;
+  try {
+    config = loadConfig();
+  } catch (err) {
+    if (!(err instanceof ConfigError)) throw err;
+    console.error(`[config] ${err.message}`);
+    process.exit(1);
+  }
+  const server = start(config, options);
+  server.on('error', (err) => {
+    console.error(`[server] cannot listen on ${config.host}:${config.port}: ${err.code ?? err.message}`);
+    process.exit(1);
+  });
+  server.on('listening', () => {
+    const { address, port } = server.address();
+    console.log(`listening on http://${address.includes(':') ? `[${address}]` : address}:${port}`);
+  });
+  for (const signal of ['SIGINT', 'SIGTERM']) {
+    process.on(signal, () => {
+      server.close(() => process.exit(0));
+      server.closeAllConnections();
+    });
+  }
+  return server;
+}

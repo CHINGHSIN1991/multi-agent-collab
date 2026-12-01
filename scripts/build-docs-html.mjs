@@ -317,7 +317,8 @@ function convert(md, prefix, figs) {
       const lvCol = head.indexOf('夠不夠');
       const body = rows.map((r, ri) => `<tr>${r.map((c, ci) => {
         if (ci === 0) return `<th scope="row">${inline(c)}</th>`;
-        if (ci === lvCol && strideBoundary) { const lv = HEAT[strideBoundary].cells[ri][0]; return `<td class="lv-${lv}"><span class="lv">${LEVEL[lv]}</span>${inline(c)}</td>`; }
+        const lv = ci === lvCol && strideBoundary ? HEAT[strideBoundary]?.cells[ri]?.[0] : undefined;
+        if (lv) { return `<td class="lv-${lv}"><span class="lv">${LEVEL[lv]}</span>${inline(c)}</td>`; }
         return `<td>${inline(c)}</td>`;
       }).join('')}</tr>`).join('\n');
       out.push(`<div class="table-wrap" tabindex="0" role="region" aria-label="${esc(head.join('、'))}"><table${head.length >= 5 ? ' class="wide"' : ''}><thead><tr>${head.map(c => `<th scope="col">${inline(c)}</th>`).join('')}</tr></thead><tbody>\n${body}\n</tbody></table></div>`);
@@ -331,6 +332,8 @@ function convert(md, prefix, figs) {
     }
     const buf = [];
     while (i < lines.length && lines[i].trim() && !/^(#{1,3} |\||- |```)/.test(lines[i])) buf.push(lines[i++]);
+    // 例如只有「## 」沒有標題文字的行：不吃掉的話 i 不會前進，迴圈不會結束。
+    if (!buf.length) buf.push(lines[i++]);
     out.push(`<p>${inline(buf.join(' '))}</p>`);
   }
   return { title, toc, html: out.join('\n') };

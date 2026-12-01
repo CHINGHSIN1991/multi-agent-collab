@@ -62,9 +62,11 @@ export function createTestApp({ env = {}, db = null } = {}) {
 /**
  * 以子程序真的啟動伺服器（埠由作業系統挑）。
  * 用子程序而不是同程序，才量得到伺服器自己的記憶體，也才能確認「程序沒有結束」。
+ * 在 startTimeoutMs 內沒印出「listening on」就砍掉子程序並失敗。
  */
-export async function startServer(env = {}) {
-  const child = spawn(process.execPath, [TEST_SERVER], {
+export async function startServer(env = {}, { args = [TEST_SERVER], cwd, startTimeoutMs = 10_000 } = {}) {
+  const child = spawn(process.execPath, args, {
+    cwd,
     env: { PATH: process.env.PATH, HOST: '127.0.0.1', PORT: '0', ...env },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
@@ -72,13 +74,21 @@ export async function startServer(env = {}) {
   let stderr = '';
   child.stderr.on('data', (d) => (stderr += d));
   const port = await new Promise((resolve, reject) => {
+    const deadline = setTimeout(() => {
+      child.kill('SIGKILL');
+      reject(new Error(`server did not print the listening line within ${startTimeoutMs} ms. stdout: ${stdout} stderr: ${stderr}`));
+    }, startTimeoutMs);
+    const done = (fn, value) => {
+      clearTimeout(deadline);
+      fn(value);
+    };
     child.stdout.on('data', (d) => {
       stdout += d;
       const m = stdout.match(/listening on http:\/\/[^\s]*:(\d+)/);
-      if (m) resolve(Number(m[1]));
+      if (m) done(resolve, Number(m[1]));
     });
-    child.on('exit', (code) => reject(new Error(`server exited with ${code} before listening: ${stderr}`)));
-    child.on('error', reject);
+    child.on('exit', (code) => done(reject, new Error(`server exited with ${code} before listening: ${stderr}`)));
+    child.on('error', (err) => done(reject, err));
   });
   return {
     port,

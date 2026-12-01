@@ -67,14 +67,17 @@ function sendLargeBody(port, path, totalBytes, { chunked }) {
 
 describe('濫用情境（真的伺服器）', { timeout: 60_000 }, () => {
   let server;
-  before(async () => {
-    server = await startServer({
-      // 逾時設短，慢速標頭的測試才不用等很久。
-      HEADERS_TIMEOUT_MS: '1000',
-      REQUEST_TIMEOUT_MS: '5000',
-      CONNECTIONS_CHECK_INTERVAL_MS: '200',
-    });
-  });
+  before(
+    async () => {
+      server = await startServer({
+        // 逾時設短，慢速標頭的測試才不用等很久。
+        HEADERS_TIMEOUT_MS: '1000',
+        REQUEST_TIMEOUT_MS: '5000',
+        CONNECTIONS_CHECK_INTERVAL_MS: '200',
+      });
+    },
+    { timeout: 15_000 },
+  );
   after(() => server?.stop());
 
   const healthy = async () => {
@@ -87,9 +90,14 @@ describe('濫用情境（真的伺服器）', { timeout: 60_000 }, () => {
     await healthy();
     const before = server.rssMb();
     const res = await sendLargeBody(server.port, '/api/_test/echo', 30 * MB, { chunked: false });
-    const afterRss = server.rssMb();
     assert.equal(res.status, 413);
     assert.equal(JSON.parse(res.text).error.code, 'PAYLOAD_TOO_LARGE');
+    // RSS 只取一次樣不可靠（垃圾回收的時機不固定），所以多取幾次、看最小值。
+    let afterRss = server.rssMb();
+    for (let i = 0; i < 10 && afterRss - before >= 15; i++) {
+      await sleep(200);
+      afterRss = Math.min(afterRss, server.rssMb());
+    }
     assert.ok(afterRss - before < 15, `RSS 從 ${before.toFixed(1)} MB 漲到 ${afterRss.toFixed(1)} MB`);
     await healthy();
   });
@@ -99,9 +107,19 @@ describe('濫用情境（真的伺服器）', { timeout: 60_000 }, () => {
     const res = await sendLargeBody(server.port, '/api/_test/echo', 30 * MB, { chunked: true });
     assert.equal(res.status, 413);
     assert.equal(JSON.parse(res.text).error.code, 'PAYLOAD_TOO_LARGE');
-    // 注意：hono/body-limit 遇到分塊傳輸會邊讀邊累積，到上限（預設 26 MB）才拒絕。
-    // 所以這條路徑的記憶體會漲，只是有上限。這裡只記錄數字，不設門檻（垃圾回收的時機不固定）。
+    // hono/body-limit 遇到分塊傳輸會邊讀邊累積，到上限（預設 1 MB）才拒絕。
+    // 記憶體只記錄數字，不設門檻（垃圾回收的時機不固定）。
+    assert.ok(res.sent < 30 * MB, `伺服器在收完之前就拒絕（實際送出 ${res.sent} 位元組）`);
     t.diagnostic(`分塊傳輸 30 MB 後伺服器 RSS：${before.toFixed(1)} MB → ${server.rssMb().toFixed(1)} MB`);
+    await healthy();
+  });
+
+  test('分塊傳輸只超過 JSON 上限一點（2 MB）、打在不存在的路由上：同樣回 413', async () => {
+    for (const path of ['/api/_test/echo', '/api/anything']) {
+      const res = await sendLargeBody(server.port, path, 2 * MB, { chunked: true });
+      assert.equal(res.status, 413, path);
+      assert.equal(JSON.parse(res.text).error.code, 'PAYLOAD_TOO_LARGE', path);
+    }
     await healthy();
   });
 
