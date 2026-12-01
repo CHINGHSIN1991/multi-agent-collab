@@ -23,29 +23,29 @@
 
 ## 要做的事
 
-- [ ] 根目錄的 `package.json`：只列 `hono` 與 `@hono/node-server`，版本寫死（不用 `^`），提交 `package-lock.json`。`.npmrc` 設 `ignore-scripts=true`。之後一律用 `npm ci`。
-- [ ] `src/errors.js`：
+- [x] 根目錄的 `package.json`：只列 `hono` 與 `@hono/node-server`，版本寫死（不用 `^`），提交 `package-lock.json`。`.npmrc` 設 `ignore-scripts=true`。之後一律用 `npm ci`。
+- [x] `src/errors.js`：
   - `ApiError(status, code, message, extra)`。所有錯誤回應格式固定為 `{ "error": { "code", "message" } }`。
   - `app.onError`：`ApiError` 轉成對應的狀態碼與格式；其他例外一律回 500 與固定訊息，細節只寫進伺服器日誌。
   - `app.notFound`：回 404 與同一個錯誤格式。Hono 預設的 404 是純文字，要換掉。
-- [ ] `src/http.js`：`readJson(c)` 輔助函式。包住 `c.req.json()`，解析失敗時丟 `ApiError(400, 'INVALID_JSON')`。**我實測過：不合法的 JSON 會讓 `c.req.json()` 丟出例外，沒處理的話會落到 `onError` 變成 500。** 所有 handler 都用這個函式讀本文，不直接呼叫 `c.req.json()`。
-- [ ] `src/config.js`：集中讀環境變數，啟動時驗證型別與範圍。數值不合法就拒絕啟動，不要默默用預設值。
-- [ ] `src/app.js`：
+- [x] `src/http.js`：`readJson(c)` 輔助函式。包住 `c.req.json()`，解析失敗時丟 `ApiError(400, 'INVALID_JSON')`。**我實測過：不合法的 JSON 會讓 `c.req.json()` 丟出例外，沒處理的話會落到 `onError` 變成 500。** 所有 handler 都用這個函式讀本文，不直接呼叫 `c.req.json()`。
+- [x] `src/config.js`：集中讀環境變數，啟動時驗證型別與範圍。數值不合法就拒絕啟動，不要默默用預設值。
+- [x] `src/app.js`：
   - `createApp(deps)` 建立並回傳一個 Hono 實例。資料庫等相依物件由外部傳入，方便測試替換。
   - 中介層的順序固定並寫成註解：請求大小上限 → 安全標頭（Day 8）→ 認證（Day 4）→ 限流（Day 4）→ handler。順序錯了會出漏洞，例如限流放在認證之前就沒有成員 ID 可以計數。
   - 請求大小上限：`hono/body-limit` 的 `bodyLimit({ maxSize, onError })`，套用在 `/api/*`。`onError` 回 413 與統一的錯誤格式。
   - 路由用 `app.get`、`app.post` 等註冊。各功能模組匯出 `register(app, deps)`，在這裡依序掛上。
   - 不使用 `hono/cors`。這個系統不需要跨來源存取（Day 8 說明原因）。
-- [ ] `server.js`：
+- [x] `server.js`：
   - `serve({ fetch: app.fetch, port, hostname })`（`@hono/node-server`）。它回傳 Node 的 HTTP 伺服器物件，在上面設定 `headersTimeout`、`requestTimeout`。
   - 預設綁定 `127.0.0.1`。要對外提供時由設定明確指定。
   - 靜態檔用 `@hono/node-server/serve-static`，從兩個資料夾提供：`web/dist`（Day 15 建置出的網頁）與 `public/`（AI 端腳本）。今天 `web/dist` 還不存在，先放一個測試用的 `index.html`。
   - 沒有副檔名、不是 `/api/` 開頭的路徑回 `index.html`。
-- [ ] `GET /api/health` 只回 `{ "ok": true }`（對應 S-01：不洩漏設定狀態）。
-- [ ] `test/helpers.js`：建立使用記憶體資料庫的 app，提供 `call(method, path, { token, body })`。底下用 Hono 的 `app.request()`，不需要真的開埠。
-- [ ] 另外寫 2–3 支會真的啟動伺服器的測試，專門測 `app.request()` 測不到的東西：逾時、大本文的串流行為、靜態檔。
-- [ ] `package.json` 加 `"test": "node --test"`。
-- [ ] 設定 CI（GitHub Actions）：`npm ci` 後跑測試。
+- [x] `GET /api/health` 只回 `{ "ok": true }`（對應 S-01：不洩漏設定狀態）。
+- [x] `test/helpers.js`：建立使用記憶體資料庫的 app，提供 `call(method, path, { token, body })`。底下用 Hono 的 `app.request()`，不需要真的開埠。（記憶體資料庫等 Day 3，目前 `db` 是 `null`，見 [plan-deviations.md](../docs/plan-deviations.md)）
+- [x] 另外寫 2–3 支會真的啟動伺服器的測試，專門測 `app.request()` 測不到的東西：逾時、大本文的串流行為、靜態檔。
+- [x] `package.json` 加 `"test": "node --test"`。
+- [x] 設定 CI（GitHub Actions）：`npm ci` 後跑測試。
 
 ## 驗收標準
 
@@ -57,16 +57,16 @@
 
 ## 濫用情境測試
 
-- [ ] 送 30 MB 的本文：回 413。用真的啟動伺服器的測試確認伺服器記憶體用量沒有跟著漲 30 MB。
-- [ ] 不帶 `Content-Length`、用分塊傳輸送超過上限的本文：同樣回 413。
-- [ ] 送不合法的 JSON：回 400，不是 500。
-- [ ] 送不合法的 `Host` 標頭：回 400，程序沒有結束。
-- [ ] 請求 `/..%2f..%2fetc/passwd`、`/%2e%2e/server.js`、`/public/../server.js`：回 404，不回檔案內容。靜態檔的路徑處理交給了框架，這幾條測試就是在驗證它。
-- [ ] 請求 `/package.json`、`/src/app.js`、`/data/switch.db`、`/.env`：回 404。只有 `web/dist` 與 `public/` 裡的檔案拿得到。
-- [ ] handler 內丟出非 `ApiError` 的例外：回 500，回應內容不含堆疊或檔案路徑；下一個請求照常處理。
-- [ ] 非同步的 handler 中丟出例外（`await` 之後才丟）：同樣回 500，程序沒有結束。
-- [ ] 很慢地送標頭（一秒一個位元組）：連線在逾時後被關閉。
-- [ ] 對同一條路徑用沒註冊的方法（例如對 `GET` 路由送 `DELETE`）：回 404 或 405，格式符合錯誤格式。
+- [x] 送 30 MB 的本文：回 413。用真的啟動伺服器的測試確認伺服器記憶體用量沒有跟著漲 30 MB。
+- [x] 不帶 `Content-Length`、用分塊傳輸送超過上限的本文：同樣回 413。
+- [x] 送不合法的 JSON：回 400，不是 500。
+- [x] 送不合法的 `Host` 標頭：回 400，程序沒有結束。
+- [x] 請求 `/..%2f..%2fetc/passwd`、`/%2e%2e/server.js`、`/public/../server.js`：回 404，不回檔案內容。靜態檔的路徑處理交給了框架，這幾條測試就是在驗證它。
+- [x] 請求 `/package.json`、`/src/app.js`、`/data/switch.db`、`/.env`：回 404。只有 `web/dist` 與 `public/` 裡的檔案拿得到。
+- [x] handler 內丟出非 `ApiError` 的例外：回 500，回應內容不含堆疊或檔案路徑；下一個請求照常處理。
+- [x] 非同步的 handler 中丟出例外（`await` 之後才丟）：同樣回 500，程序沒有結束。
+- [x] 很慢地送標頭（一秒一個位元組）：連線在逾時後被關閉。
+- [x] 對同一條路徑用沒註冊的方法（例如對 `GET` 路由送 `DELETE`）：回 404 或 405，格式符合錯誤格式。
 
 ## 需要關注的知識點
 
