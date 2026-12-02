@@ -13,20 +13,20 @@ function assertErrorFormat(res, status, code) {
 }
 
 test('GET /api/health 只回 { ok: true }', async () => {
-  const { call } = createTestApp();
+  const { call } = await createTestApp();
   const res = await call('GET', '/api/health');
   assert.equal(res.status, 200);
   assert.deepEqual(res.body, { ok: true });
 });
 
 test('不存在的路徑回 404 與統一的錯誤格式，不是 Hono 預設的純文字', async () => {
-  const { call } = createTestApp();
+  const { call } = await createTestApp();
   assertErrorFormat(await call('GET', '/api/does-not-exist'), 404, 'NOT_FOUND');
   assertErrorFormat(await call('GET', '/nowhere'), 404, 'NOT_FOUND');
 });
 
 test('ApiError 轉成對應的狀態碼、錯誤碼與額外欄位', async () => {
-  const { call, logs } = createTestApp();
+  const { call, logs } = await createTestApp();
   const res = await call('GET', '/api/_test/api-error');
   assertErrorFormat(res, 409, 'TEST_CONFLICT');
   assert.deepEqual(res.body, { error: { hint: 'extra-field', code: 'TEST_CONFLICT', message: 'conflict for test' } });
@@ -34,21 +34,21 @@ test('ApiError 轉成對應的狀態碼、錯誤碼與額外欄位', async () =>
 });
 
 test('readJson：合法的 JSON 物件會被解析', async () => {
-  const { call } = createTestApp();
+  const { call } = await createTestApp();
   const res = await call('POST', '/api/_test/echo', { body: { a: 1, 中文: '好' } });
   assert.equal(res.status, 200);
   assert.deepEqual(res.body, { got: { a: 1, 中文: '好' } });
 });
 
 test('readJson：本文不是 JSON 物件（null、陣列、字串、數字、空的）回 400', async () => {
-  const { call } = createTestApp();
+  const { call } = await createTestApp();
   for (const body of ['null', '[1,2]', '"text"', '42', '']) {
     assertErrorFormat(await call('POST', '/api/_test/echo', { body }), 400, 'INVALID_JSON');
   }
 });
 
 test('超過上限的本文回 413 與統一的錯誤格式；剛好等於上限則放行', async () => {
-  const { call, config } = createTestApp({ env: { MAX_JSON_BODY_KB: '64' } });
+  const { call, config } = await createTestApp({ env: { MAX_JSON_BODY_KB: '64' } });
   assert.equal(config.maxJsonBodyBytes, 64 * 1024);
   const pad = (total) => `{"p":"${'x'.repeat(total - 8)}"}`;
   assert.equal((await call('POST', '/api/_test/echo', { body: pad(config.maxJsonBodyBytes) })).status, 200);
@@ -56,19 +56,19 @@ test('超過上限的本文回 413 與統一的錯誤格式；剛好等於上限
 });
 
 test('中介層順序：大小上限在 handler 之前，過大又不合法的 JSON 得到 413 而不是 400', async () => {
-  const { call } = createTestApp();
+  const { call } = await createTestApp();
   const res = await call('POST', '/api/_test/echo', { body: '{'.repeat(2 * 1024 * 1024) });
   assertErrorFormat(res, 413, 'PAYLOAD_TOO_LARGE');
 });
 
 test('大小上限也套用在不存在的 /api 路徑上（在路由比對之前）', async () => {
-  const { call } = createTestApp();
+  const { call } = await createTestApp();
   const res = await call('POST', '/api/does-not-exist', { body: 'x'.repeat(2 * 1024 * 1024) });
   assertErrorFormat(res, 413, 'PAYLOAD_TOO_LARGE');
 });
 
 test('/api 的上限是小的 JSON 上限，不是上傳用的 MAX_BODY_MB：預設 1 MB，把 MAX_BODY_MB 調大也不會放寬', async () => {
-  const { call, config } = createTestApp({ env: { MAX_BODY_MB: '100' } });
+  const { call, config } = await createTestApp({ env: { MAX_BODY_MB: '100' } });
   assert.equal(config.maxJsonBodyBytes, 1024 * 1024);
   const res = await call('POST', '/api/_test/echo', { body: `{"p":"${'x'.repeat(1024 * 1024)}"}` });
   assertErrorFormat(res, 413, 'PAYLOAD_TOO_LARGE');
@@ -116,7 +116,7 @@ test('loadConfig：合法的 HOST（IPv4、IPv6、主機名稱）都接受', () 
 });
 
 test('ApiError：5xx 會寫進日誌，4xx 不會', async () => {
-  const { app, call, logs } = createTestApp();
+  const { app, call, logs } = await createTestApp();
   app.get('/api/_test/unavailable', () => {
     throw new ApiError(503, 'DB_UNAVAILABLE', 'Service unavailable');
   });
@@ -138,7 +138,7 @@ test('ApiError：狀態碼不是 400–599 的整數時，建構時就丟 RangeE
   assert.equal(new ApiError(400, 'X').status, 400);
   assert.equal(new ApiError(599, 'X').status, 599);
 
-  const { app, call, logs } = createTestApp();
+  const { app, call, logs } = await createTestApp();
   app.get('/api/_test/bad-status', () => {
     throw new ApiError(200, 'NOT_AN_ERROR');
   });

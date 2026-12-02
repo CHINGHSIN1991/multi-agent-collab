@@ -11,19 +11,19 @@
 
 ## 要做的事
 
-- [ ] `src/db.js`：包裝 `node:sqlite`，只對外提供四個方法：`get`、`all`、`run`、`batch`。
+- [x] `src/db.js`：包裝 `node:sqlite`，只對外提供四個方法：`get`、`all`、`run`、`batch`。（包裝 `node:sqlite` 的部分在根目錄的 `node-db.js`，見 [plan-deviations.md](../docs/plan-deviations.md)）
   - 所有方法只接受「SQL 字串＋參數陣列」。不提供任何會把值拼進 SQL 的輔助函式。
   - `batch` 在一個交易內執行多個敘述，任何一個失敗就全部還原。
   - 開啟 WAL 模式與外鍵檢查（`PRAGMA journal_mode=WAL`、`PRAGMA foreign_keys=ON`）。
-- [ ] `src/schema.sql`：先寫今天到 Day 11 會用到的表：`participants`、`devices`、`credentials`、`login_fails`、`invites`、`pair_codes`、`rescue_links`、`projects`、`project_events`、`join_requests`、`app_settings`、`audit_log`、`schema_migrations`。
+- [x] `src/schema.sql`：先寫今天到 Day 11 會用到的表：`participants`、`devices`、`credentials`、`login_fails`、`invites`、`pair_codes`、`rescue_links`、`projects`、`project_events`、`join_requests`、`app_settings`、`audit_log`、`schema_migrations`。
   - `audit_log` 是 SPEC 沒有、檢核報告 S-15 建議新增的表。
   - 每個欄位寫清楚 `NOT NULL` 與 `CHECK`。例如 `participants.kind` 只能是 `human` 或 `ai`。
-- [ ] `src/migrations.js`：
+- [x] `src/migrations.js`：
   - 全新資料庫：執行 `schema.sql`，把現有升級檔全部標為已套用。
   - 既有資料庫：依編號套用未套用的，每個檔一個交易。
   - 資料庫的版本比程式新，或升級失敗時，印出原因並結束程序。
-- [ ] `migrations/README.md`：寫下規則（三位數編號、只增不改、同步更新 `schema.sql`）。
-- [ ] 資料庫檔案建立時權限設為 `0600`，`DATA_DIR` 設為 `0700`。
+- [x] `migrations/README.md`：寫下規則（三位數編號、只增不改、同步更新 `schema.sql`）。
+- [x] 資料庫檔案建立時權限設為 `0600`，`DATA_DIR` 設為 `0700`。（既有的 `DATA_DIR` 不改權限，太寬就拒絕啟動，見 docs/plan-deviations.md）
 
 ## 驗收標準
 
@@ -33,11 +33,11 @@
 
 ## 濫用情境測試
 
-- [ ] 把 `'; DROP TABLE participants; --` 當作參數值寫入再讀回：值原樣存入，資料表還在。
-- [ ] `batch` 的第二個敘述失敗：第一個敘述的寫入不存在。
-- [ ] 違反 `CHECK` 的寫入（例如 `kind = 'robot'`）：被資料庫拒絕。
-- [ ] 違反外鍵的寫入（AI 的 `owner_id` 指向不存在的成員）：被拒絕。
-- [ ] 在程式碼中搜尋樣板字串內含 `${` 的 SQL：應該找不到任何一處把變數拼進 SQL。把這個搜尋寫成一支測試。
+- [x] 把 `'; DROP TABLE participants; --` 當作參數值寫入再讀回：值原樣存入，資料表還在。
+- [x] `batch` 的第二個敘述失敗：第一個敘述的寫入不存在。
+- [x] 違反 `CHECK` 的寫入（例如 `kind = 'robot'`）：被資料庫拒絕。
+- [x] 違反外鍵的寫入（AI 的 `owner_id` 指向不存在的成員）：被拒絕。
+- [x] 在程式碼中搜尋樣板字串內含 `${` 的 SQL：應該找不到任何一處把變數拼進 SQL。把這個搜尋寫成一支測試。
 
 ## 需要關注的知識點
 

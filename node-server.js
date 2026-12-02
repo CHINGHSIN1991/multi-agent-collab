@@ -1,9 +1,12 @@
 import { serve } from '@hono/node-server';
 import { serveStatic } from '@hono/node-server/serve-static';
+import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { setupDatabase } from './node-db.js';
 import { createApp } from './src/app.js';
 import { errorBody } from './src/errors.js';
 import { ConfigError, loadConfig } from './src/config.js';
+import { MigrationError } from './src/migrations.js';
 
 const ROOT = fileURLToPath(new URL('.', import.meta.url));
 
@@ -61,14 +64,15 @@ export function mountStatic(app, { webRoot, publicRoot }) {
  * @param {object} config loadConfig() 的結果
  * @param {object} [options]
  * @param {object} [options.logger]
+ * @param {object} [options.db]           資料庫轉接層（main() 會開好傳進來）
  * @param {string} [options.webRoot]      建置出的網頁，預設 web/dist
  * @param {string} [options.publicRoot]   AI 端腳本，預設 public
  * @param {(app) => void} [options.configureApp] 測試用：在靜態檔之前加掛路由
  */
 export function start(config, options = {}) {
-  const { logger = console, webRoot = `${ROOT}web/dist`, publicRoot = `${ROOT}public`, configureApp } = options;
+  const { logger = console, db = null, webRoot = `${ROOT}web/dist`, publicRoot = `${ROOT}public`, configureApp } = options;
 
-  const app = createApp({ config, logger, db: null });
+  const app = createApp({ config, logger, db });
   configureApp?.(app);
   mountStatic(app, { webRoot, publicRoot });
 
@@ -103,8 +107,14 @@ function duplicateHostResponse() {
   return Response.json(errorBody('BAD_REQUEST', 'Bad request'), { status: 400 });
 }
 
-/** 讀設定並啟動；設定不合法時印出原因並以代碼 1 結束。 */
-export function main(options) {
+/**
+ * 讀設定、開啟並升級資料庫、啟動伺服器。
+ * 設定不合法、資料庫開不了或升級失敗時，印出一行原因並以代碼 1 結束：不帶著壞掉的狀態開埠。
+ *
+ * @param {object} [options] start() 的選項，另外加上：
+ * @param {string} [options.migrationsDir] 升級檔資料夾，預設 migrations（測試用）
+ */
+export async function main(options = {}) {
   let config;
   try {
     config = loadConfig();
@@ -113,7 +123,27 @@ export function main(options) {
     console.error(`[config] ${err.message}`);
     process.exit(1);
   }
-  const server = start(config, options);
+
+  // DATA_DIR 沒設時放在程式旁邊的 data/，不是工作目錄：否則從別的資料夾啟動會安靜地建出一個空的新站。
+  const dataDir = config.dataDir === null ? `${ROOT}data` : resolve(config.dataDir);
+  let db;
+  try {
+    const result = await setupDatabase({
+      dataDir,
+      schemaFile: `${ROOT}src/schema.sql`,
+      migrationsDir: options.migrationsDir ?? `${ROOT}migrations`,
+    });
+    db = result.db;
+    if (result.migration.fresh) console.log(`[db] created a new database in ${dataDir}`);
+    for (const name of result.migration.applied) console.log(`[db] applied migration ${name}`);
+  } catch (err) {
+    // 升級失敗的訊息是我們自己寫的；其他錯誤（資料夾沒有權限、檔案不是資料庫）只印訊息，不印堆疊。
+    const reason = err instanceof Error ? err.message : String(err);
+    console.error(err instanceof MigrationError ? `[db] ${reason}` : `[db] cannot open the database in ${dataDir}: ${reason}`);
+    process.exit(1);
+  }
+
+  const server = start(config, { ...options, db });
   server.on('error', (err) => {
     console.error(`[server] cannot listen on ${config.host}:${config.port}: ${err.code ?? err.message}`);
     process.exit(1);
@@ -124,7 +154,17 @@ export function main(options) {
   });
   for (const signal of ['SIGINT', 'SIGTERM']) {
     process.on(signal, () => {
-      server.close(() => process.exit(0));
+      // 先停止收請求，再關資料庫：關閉時 SQLite 會把 WAL 的內容寫回主檔。
+      server.close(async () => {
+        try {
+          await db.close();
+        } catch (err) {
+          // 關不乾淨（例如資料夾變成不能寫）也只印一行，不留下未處理的 rejection 與堆疊。
+          console.error(`[db] cannot close the database cleanly: ${err instanceof Error ? err.message : String(err)}`);
+          process.exit(1);
+        }
+        process.exit(0);
+      });
       server.closeAllConnections();
     });
   }

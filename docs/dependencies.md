@@ -1,6 +1,6 @@
 # 相依套件與 CI
 
-伺服器只有 `hono` 與 `@hono/node-server` 兩個相依套件。
+伺服器只有 `hono` 與 `@hono/node-server` 兩個相依套件。資料庫用 Node 內建的 `node:sqlite`，不是套件，所以需要 Node 22.16 以上（原因見 [configuration.md](configuration.md)）。
 
 ## 取捨
 

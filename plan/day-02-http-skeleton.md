@@ -42,7 +42,7 @@
   - 靜態檔用 `@hono/node-server/serve-static`，從兩個資料夾提供：`web/dist`（Day 15 建置出的網頁）與 `public/`（AI 端腳本）。今天 `web/dist` 還不存在，先放一個測試用的 `index.html`。
   - 沒有副檔名、不是 `/api/` 開頭的路徑回 `index.html`。
 - [x] `GET /api/health` 只回 `{ "ok": true }`（對應 S-01：不洩漏設定狀態）。
-- [x] `test/helpers.js`：建立使用記憶體資料庫的 app，提供 `call(method, path, { token, body })`。底下用 Hono 的 `app.request()`，不需要真的開埠。（記憶體資料庫等 Day 3，目前 `db` 是 `null`，見 [plan-deviations.md](../docs/plan-deviations.md)）
+- [x] `test/helpers.js`：建立使用記憶體資料庫的 app，提供 `call(method, path, { token, body })`。底下用 Hono 的 `app.request()`，不需要真的開埠。
 - [x] 另外寫 2–3 支會真的啟動伺服器的測試，專門測 `app.request()` 測不到的東西：逾時、大本文的串流行為、靜態檔。
 - [x] `package.json` 加 `"test": "node --test"`。
 - [x] 設定 CI（GitHub Actions）：`npm ci` 後跑測試。

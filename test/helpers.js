@@ -1,15 +1,33 @@
 // 測試工具。這個檔案被匯入時不能有任何副作用（不開埠、不建檔）。
 import { spawn, execFileSync } from 'node:child_process';
 import { setTimeout as sleep } from 'node:timers/promises';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import http from 'node:http';
 import net from 'node:net';
+import { setupDatabase } from '../node-db.js';
 import { createApp } from '../src/app.js';
 import { loadConfig } from '../src/config.js';
 import { ApiError } from '../src/errors.js';
 import { readJson } from '../src/http.js';
 
 const TEST_SERVER = fileURLToPath(new URL('./fixtures/test-server.js', import.meta.url));
+export const SCHEMA_FILE = fileURLToPath(new URL('../src/schema.sql', import.meta.url));
+export const MIGRATIONS_DIR = fileURLToPath(new URL('../migrations', import.meta.url));
+
+/** 建立一個用完就丟的資料夾。 */
+export const makeTempDir = (prefix = 'aigile-test-') => mkdtempSync(join(tmpdir(), prefix));
+
+/**
+ * 建立已經套好正式結構的資料庫。不給 dataDir 就是記憶體資料庫，每次呼叫都是新的、互不相干。
+ * 用完要 await db.close()。
+ */
+export async function createTestDb({ dataDir, migrationsDir = MIGRATIONS_DIR } = {}) {
+  const { db } = await setupDatabase({ dataDir, schemaFile: SCHEMA_FILE, migrationsDir });
+  return db;
+}
 
 /** 只在測試中存在的路由，用來觸發各種錯誤路徑。 */
 export function addTestRoutes(app) {
@@ -28,10 +46,10 @@ export function addTestRoutes(app) {
 }
 
 /**
- * 建立測試用的 app，不開埠。
- * 資料庫 Day 3 才有；到時在這裡建立記憶體資料庫並放進 deps.db。
+ * 建立測試用的 app，不開埠。沒傳 db 就建立一個新的記憶體資料庫。
  */
-export function createTestApp({ env = {}, db = null } = {}) {
+export async function createTestApp({ env = {}, db } = {}) {
+  db ??= await createTestDb();
   const logs = [];
   const logger = { error: (...args) => logs.push(args) };
   const config = loadConfig(env);
@@ -56,23 +74,28 @@ export function createTestApp({ env = {}, db = null } = {}) {
     return { status: res.status, headers: res.headers, body: json, text };
   }
 
-  return { app, call, logs, config };
+  return { app, call, logs, config, db };
 }
 
 /**
  * 以子程序真的啟動伺服器（埠由作業系統挑）。
  * 用子程序而不是同程序，才量得到伺服器自己的記憶體，也才能確認「程序沒有結束」。
  * 在 startTimeoutMs 內沒印出「listening on」就砍掉子程序並失敗。
+ * env 沒給 DATA_DIR 時用一個暫存資料夾，stop() 時刪掉；否則測試會在專案裡建出 data/。
  */
 export async function startServer(env = {}, { args = [TEST_SERVER], cwd, startTimeoutMs = 10_000 } = {}) {
+  const ownDataDir = env.DATA_DIR === undefined ? makeTempDir('aigile-data-') : null;
+  const removeDataDir = () => ownDataDir && rmSync(ownDataDir, { recursive: true, force: true });
   const child = spawn(process.execPath, args, {
     cwd,
-    env: { PATH: process.env.PATH, HOST: '127.0.0.1', PORT: '0', ...env },
+    env: { PATH: process.env.PATH, HOST: '127.0.0.1', PORT: '0', ...(ownDataDir ? { DATA_DIR: ownDataDir } : {}), ...env },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   let stdout = '';
   let stderr = '';
   child.stderr.on('data', (d) => (stderr += d));
+  let exit = null;
+  child.on('exit', (code, signal) => (exit = { code, signal }));
   const port = await new Promise((resolve, reject) => {
     const deadline = setTimeout(() => {
       child.kill('SIGKILL');
@@ -89,21 +112,27 @@ export async function startServer(env = {}, { args = [TEST_SERVER], cwd, startTi
     });
     child.on('exit', (code) => done(reject, new Error(`server exited with ${code} before listening: ${stderr}`)));
     child.on('error', (err) => done(reject, err));
+  }).catch((err) => {
+    removeDataDir();
+    // 啟動失敗時把結束代碼與輸出掛在錯誤上，「應該拒絕啟動」的測試會用到。
+    throw Object.assign(err, { exitCode: exit?.code ?? null, stdout, stderr });
   });
   return {
     port,
     child,
     origin: `http://127.0.0.1:${port}`,
     stderr: () => stderr,
+    stdout: () => stdout,
     alive: () => child.exitCode === null && child.signalCode === null,
     /** 伺服器程序的常駐記憶體，單位 MB。 */
     rssMb: () => Number(execFileSync('ps', ['-o', 'rss=', '-p', String(child.pid)], { encoding: 'utf8' }).trim()) / 1024,
-    stop: () =>
+    /** 預設直接砍掉。傳 'SIGTERM' 可以走正常關閉的路徑（會關資料庫）。 */
+    stop: (signal = 'SIGKILL') =>
       new Promise((resolve) => {
         if (child.exitCode !== null || child.signalCode !== null) return resolve();
         child.once('exit', resolve);
-        child.kill('SIGKILL');
-      }),
+        child.kill(signal);
+      }).then(removeDataDir),
   };
 }
 

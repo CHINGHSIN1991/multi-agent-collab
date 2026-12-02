@@ -8,4 +8,6 @@ main({
   configureApp: addTestRoutes,
   webRoot: fileURLToPath(new URL('./web', import.meta.url)),
   publicRoot: fileURLToPath(new URL('./public', import.meta.url)),
+  // 升級機制的測試用自己的升級檔資料夾，不碰正式的 migrations/。
+  ...(process.env.TEST_MIGRATIONS_DIR ? { migrationsDir: process.env.TEST_MIGRATIONS_DIR } : {}),
 });

@@ -107,13 +107,17 @@ test('設定不合法時 server.js 拒絕啟動（結束代碼 1，並說明原�
 });
 
 test('開埠失敗（埠已被佔用）：印一行原因並以代碼 1 結束，不是一整段堆疊', () => {
+  const dataDir = mkdtempSync(join(tmpdir(), 'aigile-data-'));
   const run = spawnSync(process.execPath, [SERVER_JS], {
-    env: { PATH: process.env.PATH, HOST: '127.0.0.1', PORT: String(server.port) },
+    env: { PATH: process.env.PATH, HOST: '127.0.0.1', PORT: String(server.port), DATA_DIR: dataDir },
     encoding: 'utf8',
     timeout: 10_000,
   });
+  rmSync(dataDir, { recursive: true, force: true });
   assert.equal(run.status, 1);
-  assert.match(run.stderr, /^\[server\] cannot listen on 127\.0\.0\.1:\d+: EADDRINUSE\n$/);
+  // node:sqlite 載入時會在 stderr 印一段 ExperimentalWarning，所以只比對我們自己印的那一行，並確認沒有堆疊。
+  assert.match(run.stderr, /^\[server\] cannot listen on 127\.0\.0\.1:\d+: EADDRINUSE$/m);
+  assert.doesNotMatch(run.stderr, /^\s+at /m);
 });
 
 test('HOST 長得像 IP 卻不是合法的 IP：設定階段就拒絕（結束代碼 1）', () => {
@@ -123,7 +127,7 @@ test('HOST 長得像 IP 卻不是合法的 IP：設定階段就拒絕（結束�
     timeout: 10_000,
   });
   assert.equal(run.status, 1);
-  assert.match(run.stderr, /^\[config\] HOST is not a valid address/);
+  assert.match(run.stderr, /^\[config\] HOST is not a valid address/m);
 });
 
 test('進入點：`node server`（不帶副檔名）與經由符號連結啟動，都真的有開埠', async () => {

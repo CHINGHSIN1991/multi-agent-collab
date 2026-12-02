@@ -49,6 +49,16 @@ function readHost(env, name, def) {
   return raw;
 }
 
+function readDir(env, name) {
+  const raw = env[name];
+  if (raw === undefined || raw === '') return null;
+  // 路徑幾乎什麼字元都可以有，這裡只擋一定是錯字的：控制字元與過長的值。
+  if (raw.length > 1024 || /[\0-\x1f\x7f]/.test(raw)) {
+    throw new ConfigError(`${name} is not a valid path`);
+  }
+  return raw;
+}
+
 export function loadConfig(env = process.env) {
   const maxBodyMb = readInt(env, 'MAX_BODY_MB', { def: 26, min: 1, max: 1024 });
   const config = {
@@ -65,6 +75,9 @@ export function loadConfig(env = process.env) {
     // 收完整個請求（含本文）的期限。
     requestTimeoutMs: readInt(env, 'REQUEST_TIMEOUT_MS', { def: 120_000, min: 1000, max: 3_600_000 }),
     // Node 多久檢查一次上面兩個期限。實際切斷的時間最多會晚這麼久。
+    // 資料庫（之後還有上傳的文件）所在的資料夾。null 代表沒設，由進入點決定預設位置：
+    // 預設值是相對於程式所在的資料夾，而 src/ 不碰檔案系統。相對路徑以啟動時的工作目錄為準。
+    dataDir: readDir(env, 'DATA_DIR'),
     connectionsCheckIntervalMs: readInt(env, 'CONNECTIONS_CHECK_INTERVAL_MS', { def: 5000, min: 100, max: 60_000 }),
   };
   if (config.headersTimeoutMs > config.requestTimeoutMs) {

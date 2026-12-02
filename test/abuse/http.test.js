@@ -12,8 +12,27 @@ const MB = 1024 * 1024;
  * 送出 totalBytes 的本文，重複寫同一塊 64 KB，測試程序自己不會佔 30 MB。
  * 伺服器會在收完之前就回應並關閉連線，所以寫入端的 EPIPE／ECONNRESET 是預期中的。
  * 回傳伺服器的回應（拿不到回應就丟錯）。
+ *
+ * 回應遺失時最多重試兩次。伺服器在本文還沒收完時就回 413 並關閉連線，作業系統會送出 RST；
+ * 用戶端如果還沒把回應從 socket 讀出來，回應就跟著被丟掉。這是 TCP 的行為，測試機器忙的時候
+ * （多個測試檔同時跑）偶爾會發生。見 docs/known-limitations.md。
+ *
+ * 只有「連線被關掉而沒有回應」才重試，而且每次都印一行，這樣回應開始常常遺失時看得出來。
+ * 等到期限還沒有結果（伺服器沒回應也沒關連線）是另一回事，不重試。
+ * 回傳值的 attempts 是總共試了幾次。
  */
-function sendLargeBody(port, path, totalBytes, { chunked }) {
+async function sendLargeBody(port, path, totalBytes, options) {
+  for (let attempts = 1; ; attempts++) {
+    try {
+      return { ...(await sendLargeBodyOnce(port, path, totalBytes, options)), attempts };
+    } catch (err) {
+      if (attempts === 3 || err.code !== 'RESPONSE_LOST') throw err;
+      console.error(`[test] ${path}: connection closed with no response after ${err.sent} bytes (attempt ${attempts} of 3), retrying`);
+    }
+  }
+}
+
+function sendLargeBodyOnce(port, path, totalBytes, { chunked }) {
   return new Promise((resolve, reject) => {
     const headers = { 'content-type': 'application/json' };
     if (!chunked) headers['content-length'] = String(totalBytes);
@@ -22,19 +41,21 @@ function sendLargeBody(port, path, totalBytes, { chunked }) {
     let sent = 0;
     let stopped = false; // 不再寫入（寫完了，或連線已經斷了）
     let settled = false;
-    const settle = () => {
+    const settle = (reason) => {
       if (settled) return;
       settled = true;
       clearTimeout(deadline);
       req.destroy();
-      response ? resolve({ ...response, sent }) : reject(new Error(`no response after sending ${sent} bytes`));
+      if (response) return resolve({ ...response, sent });
+      const what = reason === 'TIMED_OUT' ? 'no response within 15 s' : 'connection closed with no response';
+      reject(Object.assign(new Error(`${what} after sending ${sent} bytes`), { code: reason, sent }));
     };
     // 保險：不管連線以什麼方式結束，這個函式一定會在期限內有結果。
-    const deadline = setTimeout(settle, 15_000);
+    const deadline = setTimeout(() => settle('TIMED_OUT'), 15_000);
     // 連線斷了之後，給已經在路上的回應一點時間抵達。
     const stop = () => {
       stopped = true;
-      setTimeout(settle, 300);
+      setTimeout(() => settle('RESPONSE_LOST'), 300);
     };
     req.on('response', (res) => {
       const chunks = [];
@@ -42,7 +63,7 @@ function sendLargeBody(port, path, totalBytes, { chunked }) {
       res.on('error', () => {});
       res.on('end', () => {
         response = { status: res.statusCode, text: Buffer.concat(chunks).toString() };
-        if (stopped) settle();
+        if (stopped) settle('RESPONSE_LOST');
       });
     });
     // 伺服器提早關閉連線時，可能只有 close 而沒有 error（例如正卡在等 drain 的時候）。
@@ -58,7 +79,7 @@ function sendLargeBody(port, path, totalBytes, { chunked }) {
       if (!stopped) {
         stopped = true;
         req.end();
-        if (response) settle();
+        if (response) settle('RESPONSE_LOST');
       }
     };
     pump();
@@ -297,7 +318,7 @@ describe('濫用情境（真的伺服器）', { timeout: 60_000 }, () => {
 
 describe('濫用情境（不開埠）', () => {
   test('例外的細節寫進日誌，不出現在回應裡', async () => {
-    const { call, logs } = createTestApp();
+    const { call, logs } = await createTestApp();
     const res = await call('GET', '/api/_test/throw');
     assert.equal(res.status, 500);
     assert.deepEqual(res.body, { error: { code: 'INTERNAL', message: 'Internal server error' } });
@@ -306,7 +327,7 @@ describe('濫用情境（不開埠）', () => {
   });
 
   test('ApiError 的 extra 不能蓋掉 code 與 message', async () => {
-    const { app, call } = createTestApp();
+    const { app, call } = await createTestApp();
     const { ApiError } = await import('../../src/errors.js');
     app.get('/api/_test/override', () => {
       throw new ApiError(400, 'REAL_CODE', 'real message', { code: 'FAKE', message: 'fake' });
