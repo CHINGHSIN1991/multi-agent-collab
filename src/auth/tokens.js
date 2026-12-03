@@ -2,13 +2,20 @@
 
 const encoder = new TextEncoder();
 
-function base64url(bytes) {
+export function base64url(bytes) {
   let binary = '';
   for (const b of bytes) binary += String.fromCharCode(b);
   return btoa(binary).replaceAll('+', '-').replaceAll('/', '_').replaceAll('=', '');
 }
 
-function randomBytes(n) {
+/** base64url 轉回位元組。不是合法的 base64url 就回 null。 */
+export function fromBase64url(text) {
+  if (typeof text !== 'string' || !/^[A-Za-z0-9_-]*$/.test(text) || text.length % 4 === 1) return null;
+  const binary = atob(text.replaceAll('-', '+').replaceAll('_', '/'));
+  return Uint8Array.from(binary, (ch) => ch.charCodeAt(0));
+}
+
+export function randomBytes(n) {
   return crypto.getRandomValues(new Uint8Array(n));
 }
 
@@ -55,4 +62,23 @@ export function randId(prefix) {
     throw new TypeError(`randId: prefix must be 1–8 lowercase letters, got ${JSON.stringify(prefix)}`);
   }
   return `${prefix}_${base64url(randomBytes(16))}`;
+}
+
+/**
+ * 一次性的密鑰（首次設定碼等）：32 位元組的亂數，43 個 base64url 字元。
+ * 它不是 Bearer Token，沒有前綴，認證中介層不認它。和 Token 一樣只存 hashToken() 的結果。
+ */
+export function newSecret() {
+  return base64url(randomBytes(32));
+}
+
+// 顯示用短代碼的字元：去掉長得像的 0／O、1／I／L。
+const MEMBER_CODE_ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
+
+/**
+ * 成員的顯示用短代碼，例如 '2URQ'。只是給人看的，不是憑證；participants.code 有唯一約束，撞到就再產生一次。
+ * 字元表有 31 個，直接取餘數會讓前面幾個字元稍微常出現一點（256 不是 31 的倍數），對顯示用的代碼沒有影響。
+ */
+export function newMemberCode() {
+  return Array.from(randomBytes(4), (b) => MEMBER_CODE_ALPHABET[b % MEMBER_CODE_ALPHABET.length]).join('');
 }

@@ -21,9 +21,9 @@ Hono app（大小上限 → 認證 → 限流 → 路由）      ← src/app.js
 
 最重要的切分：**`src/app.js` 只管業務邏輯，`node-server.js` 只管組裝與啟動，`server.js` 只是呼叫 `main()` 的進入點。**
 
-啟動的順序是：讀設定 → 開啟並升級資料庫 → 開埠。前兩步任何一步失敗，程序印出一行原因並以代碼 1 結束，不會開埠。
+啟動的順序是：讀設定 → 開啟並升級資料庫 → 新站的準備（產生設定碼，或用 `ADMIN_PASSWORD` 建立初始帳號，見 [login.md](login.md)）→ 開埠。前三步任何一步失敗，程序印出一行原因並以代碼 1 結束，不會開埠。
 
-`createApp()` 不開埠、不碰檔案系統，資料庫等相依物件由外部傳入；沒傳 `config` 或 `db` 會在組裝時就丟錯。這帶來兩個好處：
+`createApp()` 不開埠、不碰檔案系統，資料庫等相依物件由外部傳入；沒傳 `config`、`db`、`passwords` 或 `clientIp` 會在組裝時就丟錯。這帶來兩個好處：
 
 - 大部分測試可以用 `app.request()` 直接呼叫，不用真的開埠，跑得快。
 - 之後要換執行環境（例如 Cloudflare Workers）時，只要換進入點，`src/` 不用動。
@@ -39,20 +39,27 @@ Hono app（大小上限 → 認證 → 限流 → 路由）      ← src/app.js
 | 2 | 安全標頭 | 在認證之前，401、403、429 的回應才會也帶著標頭 | Day 8 |
 | 3 | 認證 | 預設拒絕：只有公開清單裡的路由不用 Token；通過後 `c.set('me', 成員)`。見 [authentication.md](authentication.md) | 已實作 |
 | 4 | 限流 | 在認證之後，才有成員 ID 可以計數 | 已實作 |
-| 5 | handler | | |
+| 5 | 先改初始帳密 | 還在用初始帳號 `admin` 的人只能呼叫少數幾條路由。在認證之後才知道是誰。見 [login.md](login.md) | 已實作 |
+| 6 | handler | | |
 
 ## 伺服器程式的檔案
 
 | 檔案 | 意義 |
 |---|---|
 | [server.js](../server.js) | 進入點，只呼叫 `main()`。不判斷「是不是被直接執行」：那種判斷在 `node server` 或經由符號連結啟動時會失敗，程序以代碼 0 結束卻沒有開埠 |
-| [node-server.js](../node-server.js) | Node 專用的組裝與啟動。`start(config, { db })` 建立 app、掛靜態檔、設定逾時並開埠，回傳 Node 的 HTTP 伺服器物件。`main()` 讀設定、開啟並升級資料庫，再呼叫 `start()`；設定不合法、資料庫有問題或開埠失敗就印出一行原因並以代碼 1 結束。收到 SIGINT、SIGTERM 時先停止收請求，再關資料庫。重複 `Host` 標頭的檢查、靜態檔與單頁應用回退（`mountStatic`、`isSpaPath`）也在這裡 |
+| [node-server.js](../node-server.js) | Node 專用的組裝與啟動。`start(config, { db })` 建立 app、掛靜態檔、設定逾時並開埠，回傳 Node 的 HTTP 伺服器物件。`main()` 讀設定、開啟並升級資料庫、做新站的準備，再呼叫 `start()`；設定不合法、資料庫有問題或開埠失敗就印出一行原因並以代碼 1 結束。用戶端 IP 的取得（`socketAddress`）也在這裡收到 SIGINT、SIGTERM 時先停止收請求，再關資料庫。重複 `Host` 標頭的檢查、靜態檔與單頁應用回退（`mountStatic`、`isSpaPath`）也在這裡 |
 | [src/app.js](../src/app.js) | `createApp(deps)`：建立 Hono 實例，依固定順序掛中介層與路由。各功能模組都匯出 `register(app, deps)`，在這裡依序掛上 |
 | [src/errors.js](../src/errors.js) | `ApiError(status, code, message, extra)` 與統一的錯誤格式。`onError` 把 `ApiError` 轉成對應的狀態碼，其他例外一律回固定的 500，細節只寫進日誌。`notFound` 把 Hono 預設的純文字 404 換成 JSON |
 | [src/http.js](../src/http.js) | `readJson(c)`：包住 `c.req.json()`，解析失敗或本文不是 JSON 物件時回 400 `INVALID_JSON`。所有 handler 都用它讀本文，不直接呼叫 `c.req.json()` |
 | [src/auth/tokens.js](../src/auth/tokens.js) | `newToken(prefix)`、`hashToken(token)`、`randId(prefix)`。只用 Web Crypto |
 | [src/auth/authenticate.js](../src/auth/authenticate.js) | 認證中介層，以及 `requireMember`、`requireHuman`、`requireAdmin` |
 | [src/auth/open-routes.js](../src/auth/open-routes.js) | 不需要登入的路由清單。要公開一條路由只能改這裡 |
+| [src/auth/password.js](../src/auth/password.js) | 帳號與密碼的規則、雜湊字串的格式、`createPasswordHasher()`（同時進行的雜湊數量上限）。不算 scrypt 本身 |
+| [node-password.js](../node-password.js) | Node 專用：用 `node:crypto` 算 scrypt，讀常見密碼清單。`createNodePasswords()` 的結果就是 `deps.passwords` |
+| [src/auth/login.js](../src/auth/login.js)、[src/auth/login-throttle.js](../src/auth/login-throttle.js) | `POST /api/auth/password` 與登入失敗的節流 |
+| [src/auth/first-run.js](../src/auth/first-run.js) | `prepareFirstRun()`（啟動時呼叫）與 `POST /api/setup/first-admin` |
+| [src/auth/credentials.js](../src/auth/credentials.js) | 「先改初始帳密」的中介層與 `POST /api/me/credentials` |
+| [src/audit.js](../src/audit.js) | `auditStatement()`：產生寫一筆稽核紀錄的敘述 |
 | [src/ratelimit.js](../src/ratelimit.js) | `createRateLimiter()`（固定視窗、有大小上限）與以成員為鍵的中介層 |
 | [src/me.js](../src/me.js) | `GET /api/me` |
 | [src/config.js](../src/config.js) | `loadConfig(env)`：集中讀環境變數，驗證型別與範圍，不合法就丟 `ConfigError`，不默默改用預設值 |
@@ -81,7 +88,7 @@ Hono 建立在 Fetch API 的 `Request` 與 `Response` 上。handler 收到的 `c
 
 ## 相依注入
 
-`createApp(deps)` 接收資料庫、設定、日誌、時間（`deps.now`）與限流計數器（`deps.memberLimiter`），而不是自己建立或直接讀全域的。測試可以換成記憶體資料庫與收集用的 logger，並把時間快轉；換執行環境時換一組轉接物件就好。handler 透過 `deps.db` 的 `get`、`all`、`run`、`batch` 存取資料庫。
+`createApp(deps)` 接收資料庫、設定、日誌、時間（`deps.now`）、限流計數器（`deps.memberLimiter`）、密碼雜湊與規則（`deps.passwords`）、取得用戶端 IP 的函式（`deps.clientIp`），而不是自己建立或直接讀全域的。測試可以換成記憶體資料庫與收集用的 logger，並把時間快轉；換執行環境時換一組轉接物件就好。handler 透過 `deps.db` 的 `get`、`all`、`run`、`batch` 存取資料庫。
 
 ## 換執行環境：Cloudflare Workers
 
@@ -89,7 +96,8 @@ Hono 建立在 Fetch API 的 `Request` 與 `Response` 上。handler 收到的 `c
 
 | 檔案 | 在 Workers 上 |
 |---|---|
-| `src/app.js`、`src/errors.js`、`src/http.js`、`src/auth/`、`src/me.js` | 可以直接用。沒有碰任何 Node API（Token 的亂數與雜湊用 Web Crypto） |
+| `src/app.js`、`src/errors.js`、`src/http.js`、`src/auth/`、`src/me.js`、`src/audit.js` | 可以直接用。沒有碰任何 Node API（Token 的亂數與雜湊用 Web Crypto） |
+| `node-password.js` | Node 專用，不搬。Web Crypto 沒有 scrypt：另外提供一個有 `derive()` 與 `equal()` 的物件給 `createPasswordHasher()`，常見密碼清單改成建置時打包 |
 | `src/ratelimit.js` | 介面可以沿用，實作要換：程序記憶體內的計數在 Workers 上無效。把另一個有 `hit(key)` 的物件從 `deps.memberLimiter` 傳入 |
 | `src/db.js`、`src/migrations.js`、`src/schema.sql` | 可以直接用。`migrate()` 的 SQL 內容與「執行整份腳本」的能力都由外部傳入 |
 | `node-db.js` | Node 專用，不搬。另外寫一個包裝 D1 的轉接層，遵守 `src/db.js` 的介面 |
@@ -103,6 +111,7 @@ Hono 建立在 Fetch API 的 `Request` 與 `Response` 上。handler 收到的 `c
 - **限流**：放在程序記憶體裡的計數器在 Workers 上無效。計數表不是模組層級的 `Map`，而是從 `deps` 傳入的物件，中介層一律 `await limiter.hit(key)`；Day 8 以 IP 計數時照同樣的方式做。
 - **Day 23 即時通道**：長連線在 Workers 上要用 Durable Objects，差異最大。
 - **Day 20 排程、Day 28 檔案**：分別換成 cron 觸發與 R2，同樣透過 `deps` 傳入。
-- **Day 5 密碼雜湊**：Workers 有 CPU 時間限制，參數可能要另外調。尚未實測。
+- **密碼雜湊**：Workers 有 CPU 時間與記憶體的限制，現行參數（一次 128 MiB）很可能用不了，要另外選演算法或參數。雜湊字串帶著參數，所以兩邊的資料可以並存。尚未實測。
+- **用戶端 IP**：`deps.clientIp` 在 Node 上讀連線的位址，在 Workers 上要換成平台提供的來源。
 
 守住一個原則就好：`src/` 裡不直接 `import` 任何 `node:` 開頭的模組，需要的東西一律由 `deps` 傳入。

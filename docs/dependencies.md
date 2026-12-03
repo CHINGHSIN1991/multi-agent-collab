@@ -21,3 +21,11 @@
 | [.github/workflows/ci.yml](../.github/workflows/ci.yml) | 在 Node 22 與 24 上跑 `npm ci`、檢查 `node_modules` 只有兩項、跑測試。第三方 action 釘在完整的 commit SHA。尚未實際在 GitHub 上跑過 |
 
 CI 另外檢查 `node_modules` 裡只有 `hono` 與 `@hono` 兩項，多裝了套件就會失敗。
+
+## 第三方資料
+
+| 檔案 | 來源 | 授權 |
+|---|---|---|
+| [src/auth/common-passwords.txt](../src/auth/common-passwords.txt) | [SecLists](https://github.com/danielmiessler/SecLists) 的 `Passwords/Common-Credentials/xato-net-10-million-passwords-1000000.txt`，commit `081acf4308a0822a92d90fbb044f8393985f00ee`，經 [scripts/build-common-passwords.mjs](../scripts/build-common-passwords.mjs) 篩選 | MIT，Copyright (c) 2018 Daniel Miessler。全文在 [src/auth/common-passwords.LICENSE](../src/auth/common-passwords.LICENSE) |
+
+這是資料，不是程式：伺服器只把它讀成一個字串的集合來比對。它不是 npm 套件，不會自動更新。篩選的方式見 [login.md](login.md) 的「常見密碼清單」。

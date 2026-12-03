@@ -1,9 +1,12 @@
 import { serve } from '@hono/node-server';
+import { getConnInfo } from '@hono/node-server/conninfo';
 import { serveStatic } from '@hono/node-server/serve-static';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { setupDatabase } from './node-db.js';
+import { createNodePasswords } from './node-password.js';
 import { createApp } from './src/app.js';
+import { FirstRunError, prepareFirstRun } from './src/auth/first-run.js';
 import { errorBody } from './src/errors.js';
 import { ConfigError, loadConfig } from './src/config.js';
 import { MigrationError } from './src/migrations.js';
@@ -66,15 +69,16 @@ export function mountStatic(app, { webRoot, publicRoot }) {
  * @param {object} [options]
  * @param {object} [options.logger]
  * @param {object} options.db             資料庫轉接層，必填（main() 會開好傳進來）
+ * @param {object} options.passwords      密碼雜湊與規則，必填（createNodePasswords() 的結果）
  * @param {string} [options.webRoot]      建置出的網頁，預設 web/dist
  * @param {string} [options.publicRoot]   AI 端腳本，預設 public
  * @param {(app) => void} [options.configureApp] 測試用：在靜態檔之前加掛路由
  * @param {string[]} [options.extraOpenRoutes]   測試用：見 createApp()
  */
 export function start(config, options = {}) {
-  const { logger = console, db, webRoot = `${ROOT}web/dist`, publicRoot = `${ROOT}public`, configureApp, extraOpenRoutes } = options;
+  const { logger = console, db, passwords, webRoot = `${ROOT}web/dist`, publicRoot = `${ROOT}public`, configureApp, extraOpenRoutes } = options;
 
-  const app = createApp({ config, logger, db, extraOpenRoutes });
+  const app = createApp({ config, logger, db, passwords, clientIp: socketAddress, extraOpenRoutes });
   configureApp?.(app);
   mountStatic(app, { webRoot, publicRoot });
 
@@ -90,6 +94,12 @@ export function start(config, options = {}) {
       connectionsCheckingInterval: config.connectionsCheckIntervalMs,
     },
   });
+}
+
+// 用戶端 IP：目前就是連線本身的位址，不看任何轉送標頭（X-Forwarded-For 是用戶端可以自己填的）。
+// 前面有反向代理時，這裡拿到的會是代理的位址；怎麼信任代理在 Day 8 處理。
+function socketAddress(c) {
+  return getConnInfo(c).remote.address ?? 'unknown';
 }
 
 // RFC 9112 §3.2：帶多個 Host 標頭的請求必須回 400。Node 不會擋，只會留下第一個；
@@ -145,14 +155,37 @@ export async function main(options = {}) {
     process.exit(1);
   }
 
-  const server = start(config, { ...options, db });
+  // 新站：沒有任何人類成員時，產生一次性的設定碼，或用 ADMIN_PASSWORD 建立初始帳號。在開埠之前做完。
+  const passwords = options.passwords ?? createNodePasswords();
+  let firstRun;
+  try {
+    firstRun = await prepareFirstRun({ db, config, passwords });
+  } catch (err) {
+    console.error(err instanceof FirstRunError ? `[setup] ${err.message}` : `[setup] cannot prepare the first administrator: ${err instanceof Error ? err.message : String(err)}`);
+    await db.close().catch(() => {});
+    process.exit(1);
+  }
+
+  const server = start(config, { ...options, db, passwords });
   server.on('error', (err) => {
     console.error(`[server] cannot listen on ${config.host}:${config.port}: ${err.code ?? err.message}`);
     process.exit(1);
   });
   server.on('listening', () => {
     const { address, port } = server.address();
-    console.log(`listening on http://${address.includes(':') ? `[${address}]` : address}:${port}`);
+    const origin = `http://${address.includes(':') ? `[${address}]` : address}:${port}`;
+    // 設定碼只印在這裡，印在「listening on」之前：看得到主機輸出的人才拿得到。
+    // 放在網址的 # 後面：瀏覽器不會把這一段送給伺服器，所以不會留在存取日誌裡。
+    if (firstRun.kind === 'setup-code') {
+      console.log(
+        `[setup] no administrator yet. Create one within 15 minutes (the link works once):\n` +
+          `[setup]   ${origin}/setup#code=${firstRun.code}\n` +
+          `[setup] Restart the server to get a new link.`,
+      );
+    } else if (firstRun.kind === 'admin-created') {
+      console.log('[setup] created the account "admin" from ADMIN_PASSWORD. It must change its username and password at first login.');
+    }
+    console.log(`listening on ${origin}`);
   });
   for (const signal of ['SIGINT', 'SIGTERM']) {
     process.on(signal, () => {

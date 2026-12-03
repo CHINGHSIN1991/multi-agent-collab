@@ -1,6 +1,7 @@
 // 認證：拿著 Token 的請求 → 認出是哪位成員。
 import { matchedRoutes } from 'hono/route';
 import { ApiError, errorResponse } from '../errors.js';
+import { RESERVED_USERNAME } from './password.js';
 import { TOKEN_BODY_LENGTH, TOKEN_PREFIX, hashToken } from './tokens.js';
 
 // 只收「Bearer、一個空白、一組格式正確的 Token」。認證方式的名稱不分大小寫（RFC 9110 §11.1）。
@@ -27,7 +28,7 @@ function unauthorized(c, code) {
  * 所以 /api/* 底下的 handler 一律用 app.get()／app.post() 等註冊，不用 app.all()（test/authn.test.js 會檢查）。
  * HEAD 請求在 Hono 裡是以 GET 比對的，這裡拿到的方法也是 GET。
  */
-function upcomingRoute(c) {
+export function upcomingRoute(c) {
   const routes = matchedRoutes(c);
   for (let i = c.req.routeIndex + 1; i < routes.length; i++) {
     if (routes[i].method !== 'ALL') return `${routes[i].method} ${routes[i].path}`;
@@ -38,15 +39,17 @@ function upcomingRoute(c) {
 // 兩個查詢的欄位清單各寫一次，不抽成共用的字串再拼進去：SQL 裡不出現 ${（test/abuse/sql.test.js 會掃）。
 async function findByDeviceToken(db, hash, now) {
   const row = await db.get(
-    `SELECT p.id, p.kind, p.name, p.code, p.role, p.role_key, p.status, p.is_admin, p.owner_id, d.id AS device_id, d.expires_at, d.revoked_at
+    `SELECT p.id, p.kind, p.name, p.code, p.role, p.role_key, p.status, p.is_admin, p.owner_id, d.id AS device_id, d.expires_at, d.revoked_at, c.username
        FROM devices d JOIN participants p ON p.id = d.participant_id
+       LEFT JOIN credentials c ON c.participant_id = p.id
       WHERE d.token_hash = ?`,
     [hash],
   );
   // 閒置期限與絕對期限（從 created_at 起算）在 Day 6 加。
   if (!row || row.kind !== 'human' || row.status !== 'active') return null;
   if (row.revoked_at !== null || row.expires_at <= now) return null;
-  return { row, authKind: 'device', deviceId: row.device_id };
+  // 帳號還是 admin：用 ADMIN_PASSWORD 建立的初始帳號，還沒改過帳號與密碼（見 credentials.js）。
+  return { row, authKind: 'device', deviceId: row.device_id, mustChangeCredentials: row.username === RESERVED_USERNAME };
 }
 
 async function findByAiToken(db, hash, now) {
@@ -62,7 +65,7 @@ async function findByAiToken(db, hash, now) {
   // 先確認成員與所屬人類都還有效才看期限：被停用的 AI 不會從回應得知自己的 Token 曾經有效。
   // token_expires_at 是 0 代表不會過期。
   if (row.token_expires_at !== 0 && row.token_expires_at <= now) return { expired: true };
-  return { row, authKind: 'token', deviceId: null };
+  return { row, authKind: 'token', deviceId: null, mustChangeCredentials: false };
 }
 
 /**
@@ -111,6 +114,7 @@ export function authenticate({ db, openRoutes, now = Date.now }) {
         ownerId: row.owner_id,
         authKind: found.authKind, // 'device'（人類的裝置登入）或 'token'（AI Token）
         deviceId: found.deviceId,
+        mustChangeCredentials: found.mustChangeCredentials,
       }),
     );
     return next();

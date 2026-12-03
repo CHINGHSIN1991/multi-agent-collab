@@ -8,8 +8,10 @@ import { fileURLToPath } from 'node:url';
 import http from 'node:http';
 import net from 'node:net';
 import { setupDatabase } from '../node-db.js';
+import { loadCommonPasswords, nodeKdf } from '../node-password.js';
 import { createApp } from '../src/app.js';
 import { requireAdmin, requireHuman } from '../src/auth/authenticate.js';
+import { createPasswordHasher, createPasswordPolicy } from '../src/auth/password.js';
 import { TOKEN_PREFIX, hashToken, newToken, randId } from '../src/auth/tokens.js';
 import { loadConfig } from '../src/config.js';
 import { ApiError } from '../src/errors.js';
@@ -67,6 +69,59 @@ export function addTestRoutes(app) {
   app.get('/api/_test/reject', () => Promise.reject('a rejected string, not an Error'));
 }
 
+/** 測試用的雜湊參數：真的 scrypt，但 N 很小（幾毫秒）。現行參數一次要 0.2 秒、128 MiB。 */
+export const FAST_SCRYPT = Object.freeze({ N: 2 ** 10, r: 8, p: 1, keylen: 32 });
+
+let commonPasswords;
+
+/**
+ * 建立測試用的 { hasher, policy }。規則與常見密碼清單和正式環境相同，只有雜湊的參數不同。
+ * options 傳給 createPasswordHasher()，可以換掉 kdf、params、maxConcurrent、maxQueue。
+ */
+export function createTestPasswords(options = {}) {
+  commonPasswords ??= loadCommonPasswords(); // 第一次用到才讀檔，匯入這個檔案時不讀
+  return Object.freeze({
+    hasher: createPasswordHasher({ kdf: nodeKdf, params: FAST_SCRYPT, ...options }),
+    policy: createPasswordPolicy(commonPasswords),
+  });
+}
+
+/**
+ * 包住真的 kdf，記下被呼叫了幾次、同時進行的最大數量。delayMs 讓每次多等一下，用來拉開時間差。
+ * 回傳 { kdf, state }；state.calls、state.inFlight、state.peak 會即時更新。
+ */
+export function countingKdf({ delayMs = 0 } = {}) {
+  const state = { calls: 0, inFlight: 0, peak: 0 };
+  const kdf = {
+    async derive(...args) {
+      state.calls += 1;
+      state.inFlight += 1;
+      state.peak = Math.max(state.peak, state.inFlight);
+      try {
+        if (delayMs > 0) await sleep(delayMs);
+        return await nodeKdf.derive(...args);
+      } finally {
+        state.inFlight -= 1;
+      }
+    },
+    equal: nodeKdf.equal,
+  };
+  return { kdf, state };
+}
+
+/** 測試裡的用戶端 IP：讀 x-test-ip 標頭，沒帶就是 127.0.0.1。正式環境用的是連線的位址，不讀任何標頭。 */
+export const testClientIp = (c) => c.req.header('x-test-ip') ?? '127.0.0.1';
+
+/** 替一位已經存在的人類設定帳號與密碼（直接寫資料庫，不經過任何規則檢查）。 */
+export async function seedCredentials(db, passwords, { participantId, username, password }) {
+  await db.run('INSERT INTO credentials (participant_id, username, pwd_hash, updated_at) VALUES (?, ?, ?, ?)', [
+    participantId,
+    username,
+    await passwords.hasher.hash(password),
+    Date.now(),
+  ]);
+}
+
 let seedCounter = 0;
 
 /**
@@ -111,16 +166,18 @@ export async function seedAi(db, { ownerId, name, status = 'active', expiresAt =
  * 建立測試用的 app，不開埠。沒傳 db 就建立一個新的記憶體資料庫。
  * testRoutes: false 時和正式環境組出來的 app 完全一樣（沒有 /api/_test/*，公開清單只有正式的那一份）。
  * openRoutes：這支測試自己臨時加的路由裡不需要登入的（'方法 樣式'）。
- * now、memberLimiter 交給 createApp()。只收列出來的選項：config、db、logger 不能從外面換掉，
- * 回傳的 logs 與 config 才一定是這個 app 實際在用的。
+ * now、memberLimiter、loginThrottle 交給 createApp()。passwords 沒傳就用 createTestPasswords()（小的 N）。
+ * 用戶端 IP 讀 x-test-ip 標頭（testClientIp）。
+ * 只收列出來的選項：config、db、logger 不能從外面換掉，回傳的 logs 與 config 才一定是這個 app 實際在用的。
  */
-export async function createTestApp({ env = {}, db, testRoutes = true, openRoutes = [], now, memberLimiter } = {}) {
+export async function createTestApp({ env = {}, db, testRoutes = true, openRoutes = [], now, memberLimiter, passwords, loginThrottle } = {}) {
   db ??= await createTestDb();
+  passwords ??= createTestPasswords();
   const logs = [];
   const logger = { error: (...args) => logs.push(args) };
   const config = loadConfig(env);
   const extraOpenRoutes = [...(testRoutes ? TEST_OPEN_ROUTES : []), ...openRoutes];
-  const app = createApp({ config, db, logger, now, memberLimiter, extraOpenRoutes });
+  const app = createApp({ config, db, logger, now, memberLimiter, extraOpenRoutes, passwords, loginThrottle, clientIp: testClientIp });
   if (testRoutes) addTestRoutes(app);
 
   /** call('POST', '/api/x', { token, body, headers }) → { status, headers, body, text } */
@@ -141,7 +198,7 @@ export async function createTestApp({ env = {}, db, testRoutes = true, openRoute
     return { status: res.status, headers: res.headers, body: json, text };
   }
 
-  return { app, call, logs, config, db };
+  return { app, call, logs, config, db, passwords };
 }
 
 /**

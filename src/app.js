@@ -1,6 +1,9 @@
 import { Hono } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
 import { authenticate } from './auth/authenticate.js';
+import { mustChangeGate, register as registerCredentials } from './auth/credentials.js';
+import { register as registerFirstRun } from './auth/first-run.js';
+import { register as registerLogin } from './auth/login.js';
 import { OPEN_ROUTES } from './auth/open-routes.js';
 import { errorResponse, registerErrorHandlers } from './errors.js';
 import { register as registerMe } from './me.js';
@@ -12,9 +15,13 @@ import { MEMBER_RATE_LIMIT, createRateLimiter, memberRateLimit } from './ratelim
  * @param {object} deps
  * @param {object} deps.config   loadConfig() 的結果
  * @param {object} deps.db       資料庫轉接層
+ * @param {object} deps.passwords  { hasher, policy }：密碼雜湊與密碼規則（Node 版由 node-password.js 建立）
+ * @param {(c) => string} deps.clientIp 取得用戶端 IP。沒有預設值：給一個固定的字串當預設，
+ *        所有人就共用同一組登入失敗計數，任何人都能讓全站登不進來。
  * @param {object} [deps.logger] 有 error() 的物件，預設 console
  * @param {() => number} [deps.now] 目前時間（毫秒），預設 Date.now；測試用它快轉
  * @param {object} [deps.memberLimiter] 每位成員的限流計數器，預設是程序記憶體內的 createRateLimiter()
+ * @param {object} [deps.loginThrottle] 登入失敗的節流，預設是存在資料庫的 createLoginThrottle()
  * @param {string[]} [deps.extraOpenRoutes] 只給測試用：額外不需要登入的路由（test/helpers.js 的 /api/_test/*）。
  *        正式的清單是 src/auth/open-routes.js，要公開一條路由就改那個檔案，不要從這裡傳。
  */
@@ -23,6 +30,10 @@ export function createApp(deps) {
   // 認證每個請求都要查資料庫。沒有 db 就在組裝時失敗，不要等到第一個帶 Token 的請求才變成 500。
   if (!config) throw new TypeError('createApp: deps.config is required');
   if (typeof db?.get !== 'function') throw new TypeError('createApp: deps.db is required');
+  if (typeof deps.passwords?.hasher?.verify !== 'function' || typeof deps.passwords?.policy?.check !== 'function') {
+    throw new TypeError('createApp: deps.passwords is required');
+  }
+  if (typeof deps.clientIp !== 'function') throw new TypeError('createApp: deps.clientIp is required');
   const memberLimiter = deps.memberLimiter ?? createRateLimiter({ ...MEMBER_RATE_LIMIT, now });
   const app = new Hono();
 
@@ -59,12 +70,17 @@ export function createApp(deps) {
   // 4. 限流 —— 在認證之後，才有成員 ID 可以計數。
   //    （登入等未認證端點的限流以 IP 計數，Day 5、Day 8 處理。）
   app.use('/api/*', memberRateLimit(memberLimiter));
-  // 5. handler。
+  // 5. 還在用初始帳號 admin 的人，改掉帳號密碼之前只能呼叫少數幾條路由。在認證之後才知道是誰。
+  app.use('/api/*', mustChangeGate());
+  // 6. handler。
 
   // ── 路由。各功能模組匯出 register(app, deps)，在這裡依序掛上。──
   // handler 一律用 app.get()／app.post() 等有明確方法的寫法，不用 app.all()：認證是依方法與樣式判斷公開與否的。
   app.get('/api/health', (c) => c.json({ ok: true }));
   registerMe(app, deps);
+  registerLogin(app, deps);
+  registerFirstRun(app, deps);
+  registerCredentials(app, deps);
 
   return app;
 }

@@ -9,7 +9,7 @@ import { OPEN_ROUTES } from '../src/auth/open-routes.js';
 import { loadConfig } from '../src/config.js';
 import { TOKEN_PREFIX, hashToken, newToken, randId } from '../src/auth/tokens.js';
 import { MEMBER_RATE_LIMIT, createRateLimiter } from '../src/ratelimit.js';
-import { TEST_OPEN_ROUTES, createTestApp, seedAi, seedHuman } from './helpers.js';
+import { TEST_OPEN_ROUTES, createTestApp, createTestPasswords, seedAi, seedHuman } from './helpers.js';
 
 const FIXTURE_WEB = fileURLToPath(new URL('./fixtures/web', import.meta.url));
 const FIXTURE_PUBLIC = fileURLToPath(new URL('./fixtures/public', import.meta.url));
@@ -60,6 +60,7 @@ test('驗收：帶有效 Token 呼叫 GET /api/me 回 200 與正確的成員（�
   assert.equal(a.status, 200);
   assert.deepEqual(a.body, {
     id: human.id, kind: 'human', name: 'Alice', code: a.body.code, role: '', roleKey: '', isAdmin: true, ownerId: null, authKind: 'device',
+    mustChangeCredentials: false,
   });
 
   const b = await call('GET', '/api/me', { token: other.token });
@@ -75,7 +76,7 @@ test('驗收：帶有效 Token 呼叫 GET /api/me 回 200 與正確的成員（�
 
   // 回應只有這幾個欄位，裡面沒有任何 Token 或雜湊。
   // （不用 /dv_|ai_/ 這種樣式比對：識別碼是亂數，偶爾會剛好含有這幾個字。）
-  const fields = ['authKind', 'code', 'id', 'isAdmin', 'kind', 'name', 'ownerId', 'role', 'roleKey'];
+  const fields = ['authKind', 'code', 'id', 'isAdmin', 'kind', 'mustChangeCredentials', 'name', 'ownerId', 'role', 'roleKey'];
   for (const res of [a, b, c]) {
     assert.deepEqual(Object.keys(res.body).sort(), fields);
     for (const { token } of [human, other, ai]) {
@@ -180,9 +181,9 @@ test('路由的註冊方式符合認證中介層的假設', async () => {
       assert.ok(path.startsWith('/api/'), `${method} ${path} 不在 /api/ 底下，不會經過認證`);
     }
   }
-  // 認證與限流排在所有 API 路由之前。
+  // 認證、限流、「先改初始帳密」排在所有 API 路由之前。
   const firstHandler = app.routes.findIndex((r) => r.method !== 'ALL');
-  assert.equal(app.routes.slice(0, firstHandler).filter((r) => r.path === '/api/*').length, 3, '大小上限、認證、限流');
+  assert.equal(app.routes.slice(0, firstHandler).filter((r) => r.path === '/api/*').length, 4, '大小上限、認證、限流、先改初始帳密');
 });
 
 test('對照組：多開一條公開路由時，上面的檢查抓得到', async () => {
@@ -300,11 +301,16 @@ test('createRateLimiter：系統時鐘往回調之後，不會把人擋住整段
   assert.equal(limiter.size, 1);
 });
 
-test('createApp：沒有 db 或 config 時在組裝階段就丟錯', () => {
+test('createApp：沒有 db、config、passwords 或 clientIp 時在組裝階段就丟錯', () => {
   const config = loadConfig({});
   assert.throws(() => createApp({ config }), /deps\.db is required/);
   assert.throws(() => createApp({ config, db: null }), /deps\.db is required/);
   assert.throws(() => createApp({ db: { get() {} } }), /deps\.config is required/);
+  const db = { get() {} };
+  const passwords = createTestPasswords();
+  assert.throws(() => createApp({ config, db, clientIp: () => '127.0.0.1' }), /deps\.passwords is required/);
+  // 沒有預設的 IP：給固定值的話，所有人會共用同一組登入失敗計數。
+  assert.throws(() => createApp({ config, db, passwords }), /deps\.clientIp is required/);
 });
 
 test('handler 自己丟出的 401 也帶 WWW-Authenticate，和認證中介層回的完全相同', async () => {

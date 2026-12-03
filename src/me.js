@@ -15,6 +15,8 @@ export function register(app) {
       isAdmin: me.isAdmin,
       ownerId: me.ownerId,
       authKind: me.authKind,
+      // true：還在用初始帳號 admin，除了改帳號密碼以外的 API 都會回 403 MUST_CHANGE_CREDENTIALS。
+      mustChangeCredentials: me.mustChangeCredentials,
     });
   });
 }

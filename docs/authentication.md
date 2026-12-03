@@ -1,6 +1,6 @@
 # 認證與限流
 
-「拿著 Token 的請求 → 認出是哪位成員」這一段，以及每位成員的請求頻率上限。登入流程（怎麼拿到 Token）還沒做，測試直接在資料庫建成員與 Token。
+「拿著 Token 的請求 → 認出是哪位成員」這一段，以及每位成員的請求頻率上限。人類怎麼拿到 Token（帳號密碼登入）見 [login.md](login.md)；AI 的 Token 要到 Day 21 才有發放的流程，測試直接寫進資料庫。
 
 ## Token
 
@@ -24,7 +24,7 @@
 一個請求的判斷順序：
 
 1. 接下來要執行的路由在公開清單裡 → 放行，不看 Token。
-2. 讀 `Authorization` 標頭，必須是 `Bearer`、一個空白、一組格式正確的 Token。不讀網址參數、cookie、本文。
+2. 讀 `Authorization` 標頭，必須是 `Bearer`、一個空白、一組格式正確的 Token。`Bearer` 不分大小寫（RFC 9110 §11.1），其餘一字不差：多一個空白、同一個標頭送兩次（會被合併成 `a, b`）都不收。格式不對的值不會被拿去算雜湊或查資料庫。不讀網址參數、cookie、本文。
 3. 算出雜湊，依前綴查 `devices` 或 `participants`。
 4. 檢查狀態（見下表）。通過就 `c.set('me', 成員)`。
 
@@ -32,14 +32,17 @@
 |---|---|
 | 沒帶標頭、格式錯、Token 不存在 | 401 `UNAUTHORIZED` |
 | 成員不是 `active` | 401 `UNAUTHORIZED` |
+| 裝置登入對應的成員不是人類 | 401 `UNAUTHORIZED` |
 | AI 的所屬人類不是 `active`（或不是人類） | 401 `UNAUTHORIZED` |
 | 裝置已登出（`revoked_at`）或過期（`expires_at`） | 401 `UNAUTHORIZED` |
 | AI Token 過期（`token_expires_at` 不是 0 且已過） | 401 `TOKEN_EXPIRED` |
 | `/api/` 底下不存在的路徑，沒帶有效的 Token | 401 `UNAUTHORIZED` |
 
-除了 `TOKEN_EXPIRED`，上面每一種 401 的狀態碼、標頭、本文都完全相同，從回應分不出是哪一種。每個 401 都帶 `WWW-Authenticate: Bearer`（由 `errorResponse` 加上，所以 handler 丟出的 401 也有）。先檢查成員與所屬人類的狀態，才看 Token 的期限：被停用的 AI 拿到的是一般的 401，不會得知自己的 Token 曾經有效。
+除了 `TOKEN_EXPIRED`，上面每一種 401 的狀態碼、標頭、本文都完全相同，從回應分不出是哪一種。每個 401 都帶 `WWW-Authenticate: Bearer`（由 `errorResponse` 加上，所以 handler 丟出的 401 也有）。
 
-`c.get('me')` 是一個凍結的物件：`id`、`kind`、`name`、`code`、`role`、`roleKey`、`isAdmin`、`ownerId`、`authKind`（`device` 或 `token`）、`deviceId`。它放在這個請求自己的 Context 上，不放在模組層級的變數：伺服器同時處理很多請求，共用的「目前使用者」會被別的請求蓋掉。
+另外有一種 401 不是認證中介層回的：登入端點在帳號或密碼錯時回 401 `INVALID_CREDENTIALS`（見 [login.md](login.md)）。它同樣帶 `WWW-Authenticate: Bearer`。用戶端要看 `code` 分辨「Token 無效」與「密碼錯」，不能只看狀態碼。先檢查成員與所屬人類的狀態，才看 Token 的期限：被停用的 AI 拿到的是一般的 401，不會得知自己的 Token 曾經有效。
+
+`c.get('me')` 是一個凍結的物件：`id`、`kind`、`name`、`code`、`role`、`roleKey`、`isAdmin`、`ownerId`、`authKind`（`device` 或 `token`）、`deviceId`、`mustChangeCredentials`（還在用初始帳號 `admin`，見 [login.md](login.md)）。它放在這個請求自己的 Context 上，不放在模組層級的變數：伺服器同時處理很多請求，共用的「目前使用者」會被別的請求蓋掉。
 
 handler 取成員用這三個函式，不直接讀 `c.get('me')`：
 
@@ -51,9 +54,11 @@ handler 取成員用這三個函式，不直接讀 `c.get('me')`：
 
 ## 公開路徑清單
 
-[src/auth/open-routes.js](../src/auth/open-routes.js) 是一個寫死的陣列，目前只有 `GET /api/health`。`/api/` 底下的路由預設都要認證，只有清單裡的不用。
+[src/auth/open-routes.js](../src/auth/open-routes.js) 是一個寫死的陣列，目前有三條：`GET /api/health`、`POST /api/auth/password`、`POST /api/setup/first-admin`。`/api/` 底下的路由預設都要認證，只有清單裡的不用。
 
-每一項是「方法＋註冊時的樣式」，例如之後的 `POST /api/auth/:method`。中介層比對的是 **Hono 路由器自己選出的下一條路由**（`hono/route` 的 `matchedRoutes()`），不是自己再解析一次請求路徑。原因：自己寫的第二套比對只要和路由器的看法有一點不同（大小寫、結尾斜線、`%2f`），就會出現「中介層認為公開、路由器卻交給另一個 handler」的繞過。之後 `POST /api/auth/:method`（公開）與 `POST /api/auth/logout`（要登入）路徑重疊時，也是照實際會執行的那一條判斷。
+每一項是「方法＋註冊時的樣式」，例如之後的 `POST /api/setup/:key`。中介層比對的是 **Hono 路由器自己選出的下一條路由**（`hono/route` 的 `matchedRoutes()`），不是自己再解析一次請求路徑。原因：自己寫的第二套比對只要和路由器的看法有一點不同（大小寫、結尾斜線、`%2f`），就會出現「中介層認為公開、路由器卻交給另一個 handler」的繞過。之後有公開的樣式（例如 `POST /api/setup/:key`）與要登入的固定路徑重疊時，也是照實際會執行的那一條判斷。登入的路由用明確的路徑註冊（`POST /api/auth/password`），不是 SPEC 寫的 `POST /api/auth/:method`，清單上看得出公開的是哪一種登入方式。
+
+`HEAD` 請求在 Hono 裡是以 `GET` 比對的，所以清單裡的 `GET /api/health` 也讓 `HEAD /api/health` 不用 Token；不需要、也不能另外列一條 `HEAD`。
 
 這個做法依賴三件事，都有測試守著（[test/authn.test.js](../test/authn.test.js)）：
 
@@ -76,7 +81,7 @@ handler 取成員用這三個函式，不直接讀 `c.get('me')`：
 [src/ratelimit.js](../src/ratelimit.js)。每位成員每分鐘 120 次，超過回 429 `RATE_LIMITED` 並帶 `Retry-After`（這個視窗還有幾秒結束）。
 
 - **固定視窗**：成員的第一個請求開始一個 60 秒的視窗，視窗內計數，時間到整個歸零。被擋下的請求不延長視窗。已知的性質：在視窗交界前後可以連續打出接近兩倍上限的請求；以這裡的用途（擋失控的腳本）可以接受。
-- **位置**：掛在認證之後，鍵是 `c.get('me').id`。同一位成員的多台裝置共用額度。401 的請求不計數；公開路由不在這裡計數，它們之後以 IP 計數。帶著有效 Token 打不存在的路徑（404）照樣算一次。
+- **位置**：掛在認證之後，鍵是 `c.get('me').id`。同一位成員的多台裝置共用額度。401 的請求不計數；公開路由不在這裡計數。登入端點有自己的節流（見 [login.md](login.md)），其他公開端點之後以 IP 計數。帶著有效 Token 打不存在的路徑（404）照樣算一次。
 - **大小上限與清理**（SECURITY-REVIEW 的 S-13）：計數表最多記 10,000 個鍵。每個鍵的視窗一樣長，所以表的順序就是到期的順序，每次請求順手從最前面清掉過期的，不需要計時器。清完還是滿的就丟掉最舊的一項，再放新的。
 - **時鐘倒退**：「表的順序就是到期的順序」只在時鐘不倒退時成立。所以取出項目時會再檢查一次它過期了沒；到期時間比「現在加一個視窗」還晚的項目一律當成過期。系統時鐘被往回調時，一個鍵的視窗最多變成不到兩倍長，不會被擋住整段倒退的時間。
 - **為什麼丟舊的而不是拒絕新的**：拒絕新的鍵，「製造很多鍵」就變成擋住其他所有人的手段。丟舊的代價是能製造 10,000 個鍵的人可以沖掉自己的計數，但他本來就能用那麼多個鍵各打滿一次上限。這個理由和鍵是什麼無關，之後以 IP 當鍵時同樣成立。
@@ -87,4 +92,4 @@ handler 取成員用這三個函式，不直接讀 `c.get('me')`：
 
 ## `GET /api/me`
 
-回自己的基本資料：`id`、`kind`、`name`、`code`、`role`、`roleKey`、`isAdmin`、`ownerId`、`authKind`。欄位是明確列出來的，不是把資料庫的列整個回出去。
+回自己的基本資料：`id`、`kind`、`name`、`code`、`role`、`roleKey`、`isAdmin`、`ownerId`、`authKind`、`mustChangeCredentials`。欄位是明確列出來的，不是把資料庫的列整個回出去。

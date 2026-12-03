@@ -9,4 +9,10 @@
 //     完全相同：多列一條還不存在的，之後有人在那個路徑註冊路由就會意外變成公開的。
 //   * SPEC §5.5 列的其餘端點（/api/group、/api/join、/api/auth/:method…）在做到的那一天再加。
 //   * 加進來之前先想：這個端點的回應對匿名訪客洩漏了什麼？有沒有以 IP 計數的限流（Day 8）？
-export const OPEN_ROUTES = Object.freeze(['GET /api/health']);
+export const OPEN_ROUTES = Object.freeze([
+  'GET /api/health',
+  // 帳號密碼登入。失敗次數以「帳號＋IP」與 IP 計數（src/auth/login-throttle.js）。
+  'POST /api/auth/password',
+  // 建立第一位管理員。要帶啟動時印在終端機的一次性設定碼；沒帶或不對一律回同一個 403。
+  'POST /api/setup/first-admin',
+]);

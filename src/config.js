@@ -59,6 +59,18 @@ function readDir(env, name) {
   return raw;
 }
 
+// 密碼不經過 readInt／readHost 那種「把收到的值印出來」的錯誤訊息：它會進日誌。
+function readAdminPassword(env) {
+  const raw = env.ADMIN_PASSWORD;
+  if (raw === undefined || raw === '') return null;
+  // 這裡只擋長度；常見密碼清單的比對在啟動時做（src/auth/first-run.js），一樣會拒絕啟動。
+  const length = [...raw].length;
+  if (length < 12 || length > 128) {
+    throw new ConfigError('ADMIN_PASSWORD must be 12 to 128 characters (the value is not shown here)');
+  }
+  return raw;
+}
+
 export function loadConfig(env = process.env) {
   const maxBodyMb = readInt(env, 'MAX_BODY_MB', { def: 26, min: 1, max: 1024 });
   const config = {
@@ -79,6 +91,13 @@ export function loadConfig(env = process.env) {
     // 預設值是相對於程式所在的資料夾，而 src/ 不碰檔案系統。相對路徑以啟動時的工作目錄為準。
     dataDir: readDir(env, 'DATA_DIR'),
     connectionsCheckIntervalMs: readInt(env, 'CONNECTIONS_CHECK_INTERVAL_MS', { def: 5000, min: 100, max: 60_000 }),
+    // 同一個 IP 在 10 分鐘內可以嘗試登入幾次，超過回 429。
+    authFailLimit: readInt(env, 'AUTH_FAIL_LIMIT', { def: 10, min: 1, max: 10_000 }),
+    // 登入成功發的裝置登入多久過期。閒置期限與絕對期限在 Day 6。
+    humanTokenTtlHours: readInt(env, 'HUMAN_TOKEN_TTL_HOURS', { def: 720, min: 1, max: 8760 }),
+    // 只在資料庫裡還沒有任何人類成員時有作用：建立帳號 admin，第一次登入必須改掉帳號與密碼。
+    // null 代表沒設：不建立任何帳號，啟動時印一次性的設定連結。
+    adminPassword: readAdminPassword(env),
   };
   if (config.headersTimeoutMs > config.requestTimeoutMs) {
     throw new ConfigError('HEADERS_TIMEOUT_MS must not be greater than REQUEST_TIMEOUT_MS');
