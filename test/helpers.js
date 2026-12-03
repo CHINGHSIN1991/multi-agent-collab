@@ -9,6 +9,8 @@ import http from 'node:http';
 import net from 'node:net';
 import { setupDatabase } from '../node-db.js';
 import { createApp } from '../src/app.js';
+import { requireAdmin, requireHuman } from '../src/auth/authenticate.js';
+import { TOKEN_PREFIX, hashToken, newToken, randId } from '../src/auth/tokens.js';
 import { loadConfig } from '../src/config.js';
 import { ApiError } from '../src/errors.js';
 import { readJson } from '../src/http.js';
@@ -29,8 +31,28 @@ export async function createTestDb({ dataDir, migrationsDir = MIGRATIONS_DIR } =
   return db;
 }
 
+/**
+ * 測試路由裡不需要登入的那幾條（Day 2 的錯誤路徑測試不帶 Token）。
+ * 透過 createApp 的 extraOpenRoutes 傳入；正式的公開清單（src/auth/open-routes.js）不含它們。
+ */
+export const TEST_OPEN_ROUTES = Object.freeze([
+  'POST /api/_test/echo',
+  'GET /api/_test/api-error',
+  'GET /api/_test/throw',
+  'GET /api/_test/throw-async',
+  'GET /api/_test/reject',
+]);
+
 /** 只在測試中存在的路由，用來觸發各種錯誤路徑。 */
 export function addTestRoutes(app) {
+  // 需要登入。回報「這個請求被認成誰」；?delay= 讓 handler 先等一下，用來測並行的請求會不會互相蓋掉。
+  app.get('/api/_test/whoami', async (c) => {
+    const delay = Number(c.req.query('delay') ?? 0);
+    if (delay > 0) await sleep(delay);
+    return c.json({ id: c.get('me').id, name: c.get('me').name });
+  });
+  app.get('/api/_test/human-only', (c) => c.json({ id: requireHuman(c).id }));
+  app.get('/api/_test/admin-only', (c) => c.json({ id: requireAdmin(c).id }));
   app.post('/api/_test/echo', async (c) => c.json({ got: await readJson(c) }));
   app.get('/api/_test/api-error', () => {
     throw new ApiError(409, 'TEST_CONFLICT', 'conflict for test', { hint: 'extra-field' });
@@ -45,16 +67,61 @@ export function addTestRoutes(app) {
   app.get('/api/_test/reject', () => Promise.reject('a rejected string, not an Error'));
 }
 
+let seedCounter = 0;
+
+/**
+ * 直接在資料庫建立一位人類，並給他一台已登入的裝置。回傳 { id, token, deviceId, name }。
+ * token 是原文，資料庫裡只有雜湊。登入流程做出來之前（Day 5、6），測試都用這個取得身分。
+ */
+export async function seedHuman(db, { name, status = 'active', isAdmin = false, expiresAt, revokedAt = null } = {}) {
+  const n = ++seedCounter;
+  const id = randId('p');
+  const deviceId = randId('dev');
+  const token = newToken(TOKEN_PREFIX.device);
+  const t = Date.now();
+  name ??= `human-${n}`;
+  await db.batch([
+    {
+      sql: 'INSERT INTO participants (id, kind, name, code, status, is_admin, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+      params: [id, 'human', name, `H${n}`, status, isAdmin ? 1 : 0, t, t],
+    },
+    {
+      sql: 'INSERT INTO devices (id, participant_id, token_hash, created_at, expires_at, revoked_at) VALUES (?, ?, ?, ?, ?, ?)',
+      params: [deviceId, id, await hashToken(token), t, expiresAt ?? t + 3_600_000, revokedAt],
+    },
+  ]);
+  return { id, token, deviceId, name };
+}
+
+/** 直接在資料庫建立一隻 AI 與它的 Token。expiresAt 是 0 代表不會過期。回傳 { id, token, name }。 */
+export async function seedAi(db, { ownerId, name, status = 'active', expiresAt = 0 } = {}) {
+  const n = ++seedCounter;
+  const id = randId('p');
+  const token = newToken(TOKEN_PREFIX.ai);
+  const t = Date.now();
+  name ??= `ai-${n}`;
+  await db.run(
+    'INSERT INTO participants (id, kind, name, code, owner_id, token_hash, token_expires_at, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+    [id, 'ai', name, `A${n}`, ownerId, await hashToken(token), expiresAt, status, t, t],
+  );
+  return { id, token, name };
+}
+
 /**
  * 建立測試用的 app，不開埠。沒傳 db 就建立一個新的記憶體資料庫。
+ * testRoutes: false 時和正式環境組出來的 app 完全一樣（沒有 /api/_test/*，公開清單只有正式的那一份）。
+ * openRoutes：這支測試自己臨時加的路由裡不需要登入的（'方法 樣式'）。
+ * now、memberLimiter 交給 createApp()。只收列出來的選項：config、db、logger 不能從外面換掉，
+ * 回傳的 logs 與 config 才一定是這個 app 實際在用的。
  */
-export async function createTestApp({ env = {}, db } = {}) {
+export async function createTestApp({ env = {}, db, testRoutes = true, openRoutes = [], now, memberLimiter } = {}) {
   db ??= await createTestDb();
   const logs = [];
   const logger = { error: (...args) => logs.push(args) };
   const config = loadConfig(env);
-  const app = createApp({ config, db, logger });
-  addTestRoutes(app);
+  const extraOpenRoutes = [...(testRoutes ? TEST_OPEN_ROUTES : []), ...openRoutes];
+  const app = createApp({ config, db, logger, now, memberLimiter, extraOpenRoutes });
+  if (testRoutes) addTestRoutes(app);
 
   /** call('POST', '/api/x', { token, body, headers }) → { status, headers, body, text } */
   async function call(method, path, { token, body, headers = {} } = {}) {

@@ -76,11 +76,21 @@ test('隱藏檔：靜態檔資料夾裡以「.」開頭的檔案拿不到，也�
   }
 });
 
-test('回退不涵蓋 /api：不存在的 API 路徑回 JSON 的 404，不是 index.html', async () => {
-  for (const path of ['/api', '/api/', '/api/nope', '/api/p/demo']) {
+test('回退不涵蓋 /api：不存在的 API 路徑回 JSON 的錯誤，不是 index.html', async () => {
+  // /api 與它底下的路徑未登入時一律 401（不論存不存在）。Hono 的 /api/* 也涵蓋 /api 本身。
+  for (const [path, status, code] of [
+    ['/api', 401, 'UNAUTHORIZED'],
+    ['/api/', 401, 'UNAUTHORIZED'],
+    ['/api/nope', 401, 'UNAUTHORIZED'],
+    ['/api/p/demo', 401, 'UNAUTHORIZED'],
+    // 大小寫不同的不是 API 路由，但也不回退到 index.html。
+    ['/API', 404, 'NOT_FOUND'],
+    ['/API/nope', 404, 'NOT_FOUND'],
+    ['/Api/p/demo', 404, 'NOT_FOUND'],
+  ]) {
     const res = await fetch(`${server.origin}${path}`);
-    assert.equal(res.status, 404, path);
-    assert.equal((await res.json()).error.code, 'NOT_FOUND', path);
+    assert.equal(res.status, status, path);
+    assert.equal((await res.json()).error.code, code, path);
   }
 });
 

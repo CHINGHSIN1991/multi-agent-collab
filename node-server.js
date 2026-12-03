@@ -37,7 +37,8 @@ export function isSpaPath(path, raw = path) {
  * 一定要在所有 API 路由之後呼叫。
  */
 export function mountStatic(app, { webRoot, publicRoot }) {
-  const isApi = (c) => c.req.path.startsWith('/api/') || c.req.path === '/api';
+  // 不分大小寫：/API/me 不是 API 路由（Hono 的比對分大小寫），但也不該回退到 index.html 拿到 200。
+  const isApi = (c) => /^\/api(?:\/|$)/i.test(c.req.path);
   const notApi = (handler) => (c, next) => (isApi(c) ? next() : handler(c, next));
   // serveStatic 只擋「.」與「..」兩種段，不擋隱藏檔（.env、.DS_Store）。
   const staticFile = (root) => {
@@ -64,15 +65,16 @@ export function mountStatic(app, { webRoot, publicRoot }) {
  * @param {object} config loadConfig() 的結果
  * @param {object} [options]
  * @param {object} [options.logger]
- * @param {object} [options.db]           資料庫轉接層（main() 會開好傳進來）
+ * @param {object} options.db             資料庫轉接層，必填（main() 會開好傳進來）
  * @param {string} [options.webRoot]      建置出的網頁，預設 web/dist
  * @param {string} [options.publicRoot]   AI 端腳本，預設 public
  * @param {(app) => void} [options.configureApp] 測試用：在靜態檔之前加掛路由
+ * @param {string[]} [options.extraOpenRoutes]   測試用：見 createApp()
  */
 export function start(config, options = {}) {
-  const { logger = console, db = null, webRoot = `${ROOT}web/dist`, publicRoot = `${ROOT}public`, configureApp } = options;
+  const { logger = console, db, webRoot = `${ROOT}web/dist`, publicRoot = `${ROOT}public`, configureApp, extraOpenRoutes } = options;
 
-  const app = createApp({ config, logger, db });
+  const app = createApp({ config, logger, db, extraOpenRoutes });
   configureApp?.(app);
   mountStatic(app, { webRoot, publicRoot });
 

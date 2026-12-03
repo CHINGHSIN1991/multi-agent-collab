@@ -37,6 +37,8 @@ export function errorBody(code, message, extra) {
 
 export function errorResponse(c, status, code, message, extra) {
   const [defaultCode, defaultMessage] = STATUS_CODES[status] ?? ['ERROR', 'Error'];
+  // RFC 6750 §3：401 要說明用哪一種認證。寫在這裡，不論 401 是從中介層回的還是 handler 丟 ApiError 來的都有。
+  if (status === 401) c.header('WWW-Authenticate', 'Bearer');
   return c.json(errorBody(code ?? defaultCode, message ?? defaultMessage, extra), status);
 }
 

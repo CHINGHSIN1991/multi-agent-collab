@@ -4,7 +4,8 @@ import assert from 'node:assert/strict';
 import http from 'node:http';
 import net from 'node:net';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { createTestApp, rawPathRequest, rawSocket, startServer } from '../helpers.js';
+import { rmSync } from 'node:fs';
+import { createTestApp, createTestDb, makeTempDir, rawPathRequest, rawSocket, seedHuman, startServer } from '../helpers.js';
 
 const MB = 1024 * 1024;
 
@@ -88,18 +89,29 @@ function sendLargeBodyOnce(port, path, totalBytes, { chunked }) {
 
 describe('濫用情境（真的伺服器）', { timeout: 60_000 }, () => {
   let server;
+  let dataDir;
+  let member;
   before(
     async () => {
+      dataDir = makeTempDir('aigile-abuse-');
       server = await startServer({
+        DATA_DIR: dataDir,
         // 逾時設短，慢速標頭的測試才不用等很久。
         HEADERS_TIMEOUT_MS: '1000',
         REQUEST_TIMEOUT_MS: '5000',
         CONNECTIONS_CHECK_INTERVAL_MS: '200',
       });
+      // 一位已登入的成員：有些情境要通過認證才測得到後面的行為。
+      const db = await createTestDb({ dataDir });
+      member = await seedHuman(db);
+      await db.close();
     },
     { timeout: 15_000 },
   );
-  after(() => server?.stop());
+  after(async () => {
+    await server?.stop();
+    if (dataDir) rmSync(dataDir, { recursive: true, force: true });
+  });
 
   const healthy = async () => {
     assert.ok(server.alive(), `伺服器程序已結束：${server.stderr()}`);
@@ -301,16 +313,23 @@ describe('濫用情境（真的伺服器）', { timeout: 60_000 }, () => {
   });
 
   test('對同一條路徑用沒註冊的方法：回 404 或 405，格式符合錯誤格式', async () => {
+    // 要帶 Token：/api/health 只有 GET 是公開的，其他方法未登入時在認證那一層就回 401，測不到路由這一層。
+    const authorization = `Bearer ${member.token}`;
+    assert.equal((await fetch(`${server.origin}/api/me`, { headers: { authorization } })).status, 200, '對照組：Token 有效');
     for (const method of ['DELETE', 'POST', 'PUT', 'PATCH']) {
-      const res = await fetch(`${server.origin}/api/health`, { method });
-      assert.ok([404, 405].includes(res.status), method);
+      const res = await fetch(`${server.origin}/api/health`, { method, headers: { authorization } });
+      assert.ok([404, 405].includes(res.status), `${method} → ${res.status}`);
       const body = await res.json();
       assert.equal(typeof body.error.code, 'string', method);
       assert.equal(typeof body.error.message, 'string', method);
+      // 沒登入時是 401，同樣是統一的錯誤格式。
+      const anonymous = await fetch(`${server.origin}/api/health`, { method });
+      assert.equal(anonymous.status, 401, method);
+      assert.equal((await anonymous.json()).error.code, 'UNAUTHORIZED', method);
     }
     // 連 HTTP 都不認得的方法
     const weird = await rawSocket(server.port, 'FROB /api/health HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n');
-    assert.ok([400, 404, 405].includes(weird.status), `FROB → ${weird.status}`);
+    assert.ok([400, 401, 404, 405].includes(weird.status), `FROB → ${weird.status}`);
     assert.doesNotMatch(weird.text, /"ok":true/);
     await healthy();
   });
@@ -327,7 +346,7 @@ describe('濫用情境（不開埠）', () => {
   });
 
   test('ApiError 的 extra 不能蓋掉 code 與 message', async () => {
-    const { app, call } = await createTestApp();
+    const { app, call } = await createTestApp({ openRoutes: ['GET /api/_test/override'] });
     const { ApiError } = await import('../../src/errors.js');
     app.get('/api/_test/override', () => {
       throw new ApiError(400, 'REAL_CODE', 'real message', { code: 'FAKE', message: 'fake' });

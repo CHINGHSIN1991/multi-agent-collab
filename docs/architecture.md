@@ -13,9 +13,9 @@
 Node 的 HTTP 伺服器（逾時、Host 檢查）        ← node-server.js
   │
   ▼
-Hono app（大小上限 → 路由 → 錯誤處理）        ← src/app.js
+Hono app（大小上限 → 認證 → 限流 → 路由）      ← src/app.js
   │
-  ├─ /api/* → handler，找不到就回 JSON 的 404
+  ├─ /api/* → handler。沒登入回 401；登入後找不到路由回 JSON 的 404
   └─ 其他   → 靜態檔 → 單頁應用回退 → 404     ← node-server.js 的 mountStatic
 ```
 
@@ -23,7 +23,7 @@ Hono app（大小上限 → 路由 → 錯誤處理）        ← src/app.js
 
 啟動的順序是：讀設定 → 開啟並升級資料庫 → 開埠。前兩步任何一步失敗，程序印出一行原因並以代碼 1 結束，不會開埠。
 
-`createApp()` 不開埠、不碰檔案系統，資料庫等相依物件由外部傳入。這帶來兩個好處：
+`createApp()` 不開埠、不碰檔案系統，資料庫等相依物件由外部傳入；沒傳 `config` 或 `db` 會在組裝時就丟錯。這帶來兩個好處：
 
 - 大部分測試可以用 `app.request()` 直接呼叫，不用真的開埠，跑得快。
 - 之後要換執行環境（例如 Cloudflare Workers）時，只要換進入點，`src/` 不用動。
@@ -37,8 +37,8 @@ Hono app（大小上限 → 路由 → 錯誤處理）        ← src/app.js
 | 0 | 把非 `Error` 的例外包成 `Error` | 確保所有錯誤都走 `onError` 這一個出口。不是安全邊界 | 已實作 |
 | 1 | 請求大小上限 | 之後每一層都可能讀本文，要在任何人讀之前擋掉過大的請求；未認證的請求也要擋 | 已實作 |
 | 2 | 安全標頭 | 在認證之前，401、403、429 的回應才會也帶著標頭 | Day 8 |
-| 3 | 認證 | 預設拒絕；通過後 `c.set('me', 成員)` | Day 4 |
-| 4 | 限流 | 在認證之後，才有成員 ID 可以計數 | Day 4 |
+| 3 | 認證 | 預設拒絕：只有公開清單裡的路由不用 Token；通過後 `c.set('me', 成員)`。見 [authentication.md](authentication.md) | 已實作 |
+| 4 | 限流 | 在認證之後，才有成員 ID 可以計數 | 已實作 |
 | 5 | handler | | |
 
 ## 伺服器程式的檔案
@@ -50,6 +50,11 @@ Hono app（大小上限 → 路由 → 錯誤處理）        ← src/app.js
 | [src/app.js](../src/app.js) | `createApp(deps)`：建立 Hono 實例，依固定順序掛中介層與路由。各功能模組都匯出 `register(app, deps)`，在這裡依序掛上 |
 | [src/errors.js](../src/errors.js) | `ApiError(status, code, message, extra)` 與統一的錯誤格式。`onError` 把 `ApiError` 轉成對應的狀態碼，其他例外一律回固定的 500，細節只寫進日誌。`notFound` 把 Hono 預設的純文字 404 換成 JSON |
 | [src/http.js](../src/http.js) | `readJson(c)`：包住 `c.req.json()`，解析失敗或本文不是 JSON 物件時回 400 `INVALID_JSON`。所有 handler 都用它讀本文，不直接呼叫 `c.req.json()` |
+| [src/auth/tokens.js](../src/auth/tokens.js) | `newToken(prefix)`、`hashToken(token)`、`randId(prefix)`。只用 Web Crypto |
+| [src/auth/authenticate.js](../src/auth/authenticate.js) | 認證中介層，以及 `requireMember`、`requireHuman`、`requireAdmin` |
+| [src/auth/open-routes.js](../src/auth/open-routes.js) | 不需要登入的路由清單。要公開一條路由只能改這裡 |
+| [src/ratelimit.js](../src/ratelimit.js) | `createRateLimiter()`（固定視窗、有大小上限）與以成員為鍵的中介層 |
+| [src/me.js](../src/me.js) | `GET /api/me` |
 | [src/config.js](../src/config.js) | `loadConfig(env)`：集中讀環境變數，驗證型別與範圍，不合法就丟 `ConfigError`，不默默改用預設值 |
 | [node-db.js](../node-db.js) | Node 專用的資料庫轉接層，包裝 `node:sqlite`。也負責資料夾與檔案的權限、讀升級檔 |
 | [src/db.js](../src/db.js) | 資料庫轉接層的契約：四個方法的定義、參數檢查、`DbError` |
@@ -72,11 +77,11 @@ Hono 建立在 Fetch API 的 `Request` 與 `Response` 上。handler 收到的 `c
 
 - `c.req`：讀請求（`c.req.path`、`c.req.header()`、`c.req.json()`）。
 - `c.json(data, status)`：回應。
-- `c.set()`／`c.get()`：在中介層之間傳值。Day 4 會用它傳遞已認證的成員。
+- `c.set()`／`c.get()`：在中介層之間傳值。認證通過的成員就是用它傳給 handler 的。
 
 ## 相依注入
 
-`createApp(deps)` 接收資料庫、設定、日誌，而不是自己建立。測試可以換成記憶體資料庫與收集用的 logger；換執行環境時換一組轉接物件就好。handler 透過 `deps.db` 的 `get`、`all`、`run`、`batch` 存取資料庫。
+`createApp(deps)` 接收資料庫、設定、日誌、時間（`deps.now`）與限流計數器（`deps.memberLimiter`），而不是自己建立或直接讀全域的。測試可以換成記憶體資料庫與收集用的 logger，並把時間快轉；換執行環境時換一組轉接物件就好。handler 透過 `deps.db` 的 `get`、`all`、`run`、`batch` 存取資料庫。
 
 ## 換執行環境：Cloudflare Workers
 
@@ -84,7 +89,8 @@ Hono 建立在 Fetch API 的 `Request` 與 `Response` 上。handler 收到的 `c
 
 | 檔案 | 在 Workers 上 |
 |---|---|
-| `src/app.js`、`src/errors.js`、`src/http.js` | 可以直接用。沒有碰任何 Node API |
+| `src/app.js`、`src/errors.js`、`src/http.js`、`src/auth/`、`src/me.js` | 可以直接用。沒有碰任何 Node API（Token 的亂數與雜湊用 Web Crypto） |
+| `src/ratelimit.js` | 介面可以沿用，實作要換：程序記憶體內的計數在 Workers 上無效。把另一個有 `hit(key)` 的物件從 `deps.memberLimiter` 傳入 |
 | `src/db.js`、`src/migrations.js`、`src/schema.sql` | 可以直接用。`migrate()` 的 SQL 內容與「執行整份腳本」的能力都由外部傳入 |
 | `node-db.js` | Node 專用，不搬。另外寫一個包裝 D1 的轉接層，遵守 `src/db.js` 的介面 |
 | `src/config.js` | 可以直接用。把 Workers 的 `env` 傳進 `loadConfig(env)`；`HOST`、`PORT` 與逾時用不到 |
@@ -94,7 +100,7 @@ Hono 建立在 Fetch API 的 `Request` 與 `Response` 上。handler 收到的 `c
 後續功能要留意的事：
 
 - **資料庫**：`node:sqlite` 是同步的，Cloudflare 的 D1 是非同步的，也沒有互動式交易。所以轉接層的四個方法都回傳 Promise，`batch` 收的是敘述陣列而不是回呼函式。D1 的升級通常在部署時用 wrangler 執行，不是在啟動時。
-- **Day 4、8 限流**：放在程序記憶體裡的計數器在 Workers 上無效。計數要走轉接介面，不要用模組層級的 `Map`。
+- **限流**：放在程序記憶體裡的計數器在 Workers 上無效。計數表不是模組層級的 `Map`，而是從 `deps` 傳入的物件，中介層一律 `await limiter.hit(key)`；Day 8 以 IP 計數時照同樣的方式做。
 - **Day 23 即時通道**：長連線在 Workers 上要用 Durable Objects，差異最大。
 - **Day 20 排程、Day 28 檔案**：分別換成 cron 觸發與 R2，同樣透過 `deps` 傳入。
 - **Day 5 密碼雜湊**：Workers 有 CPU 時間限制，參數可能要另外調。尚未實測。

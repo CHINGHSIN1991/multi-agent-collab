@@ -36,3 +36,24 @@
 | `createTestApp()` | 同步 | 回傳 Promise | 建立記憶體資料庫要跑升級機制，而它是非同步的 |
 | 分塊傳輸的 413 測試 | 一次 | 連線被關掉而沒有回應時最多重試兩次，每次印一行 | 測試檔變多之後，原本就存在的競態開始偶爾出現。見 [known-limitations.md](known-limitations.md) |
 | `participants` 的欄位 | 照 SPEC | 只有到 Day 11 會用到的欄位 | 還用不到的欄位等用到那天再用升級檔加，順便實際走一次升級流程 |
+
+## Token 與認證（[plan/day-04-tokens-authn.md](../plan/day-04-tokens-authn.md)）
+
+| 項目 | 計畫 | 實際 | 原因 |
+|---|---|---|---|
+| 公開路徑清單的內容 | 對應 SPEC §5.5 的全部端點 | 只有 `GET /api/health` | 計畫同時要求「不回 401 的路由集合剛好等於清單」，而其他端點還沒做。先列進去的話，之後有人在那個路徑註冊路由就會意外變成公開的。做到那天再加 |
+| 中介層怎麼比對公開路徑 | 比對一份「方法＋路徑樣式」的清單 | 清單的格式相同，但比對的對象是 Hono 選出的下一條路由（`matchedRoutes()`），不是請求路徑 | 不寫第二套路徑比對。見 [authentication.md](authentication.md) 的「公開路徑清單」 |
+| `/api/` 底下不存在的路徑 | 沒有規定 | 未登入回 401，登入後才回 404 | 預設拒絕的結果。未登入的人分不出哪些路徑存在。原本斷言 404 的三個測試跟著改了 |
+| `newToken()` | 沒有參數，沒有前綴 | `newToken(prefix)`，AI Token 以 `ai_` 開頭，裝置登入以 `dv_` 開頭 | 前綴決定查哪張表。AI Token 沒有前綴的話，有 1/64³ 的機率剛好以 `dv_` 開頭而查錯表。SPEC 沒有規定 AI Token 的格式 |
+| `hashToken()` | 沒有規定同步或非同步 | 非同步 | `src/` 不匯入 `node:crypto`，Web Crypto 的 `digest()` 是非同步的 |
+| 雜湊的格式 | SPEC 寫 `h:` 開頭 | 64 個十六進位字元，沒有前綴 | 欄位名稱已經是 `token_hash`，而且從來不存原文，不需要用前綴區分 |
+| 人類的 Token | 沒有寫要不要支援 | 今天就認 `devices` 表的裝置登入，檢查 `revoked_at` 與 `expires_at` | 濫用情境「停用的成員用原本的 Token」需要人類有 Token。閒置期限與絕對期限留給 Day 6 |
+| 人類那一列的 `token_hash` | SPEC 當成登入碼 | 不能當 Bearer Token 用 | Day 6 決定不做登入碼。查詢條件寫死 `kind = 'ai'` |
+| 限流表滿了怎麼辦 | 只寫「要有大小上限與過期清理」 | 先清過期的，還是滿就丟掉最舊的一項 | 拒絕新的鍵會讓「製造很多鍵」變成擋住所有人的手段。見 [authentication.md](authentication.md) 的「限流」 |
+| 限流的設定 | 沒有寫 | 寫死的常數（120 次、60 秒、10,000 個鍵），沒有環境變數 | SPEC §14.2 沒有列對應的環境變數。計數器可以從 `deps.memberLimiter` 換掉 |
+| 時間的來源 | 沒有 | `createApp` 收 `deps.now` | 「一分鐘後恢復」與 Token 過期的測試不用真的等 |
+| `requireMember(c)` | 沒有 | 新增 | handler 在公開路由上誤用 `c.get('me')` 時回 401，而不是拿到 `undefined` |
+| 401 的標頭 | 沒有 | 每個 401 都帶 `WWW-Authenticate: Bearer` | RFC 6750 §3 |
+| 單頁應用回退 | 沒有提到 | 不處理任何大小寫的 `/api` | 實測 `/API/me` 會拿到 `index.html` 的 200。它到不了 handler，但計畫要求這類變形不回 200 |
+| 測試路由的公開清單 | 沒有 | `createApp` 收 `extraOpenRoutes`，只有測試會傳 | HTTP 骨架的錯誤路徑測試不帶 Token 呼叫 `/api/_test/*`。正式的清單不含它們，列舉路由的測試用沒有測試路由的 app |
+| `src/me.js` | 沒有列在產出 | 新增，放 `GET /api/me` | 各功能模組匯出 `register(app, deps)` 的慣例 |

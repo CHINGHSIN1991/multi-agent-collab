@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createTestApp } from './helpers.js';
+import { createTestApp, seedHuman } from './helpers.js';
 import { ConfigError, loadConfig } from '../src/config.js';
 import { ApiError } from '../src/errors.js';
 
@@ -20,9 +20,12 @@ test('GET /api/health 只回 { ok: true }', async () => {
 });
 
 test('不存在的路徑回 404 與統一的錯誤格式，不是 Hono 預設的純文字', async () => {
-  const { call } = await createTestApp();
-  assertErrorFormat(await call('GET', '/api/does-not-exist'), 404, 'NOT_FOUND');
+  const { call, db } = await createTestApp();
+  const { token } = await seedHuman(db);
+  assertErrorFormat(await call('GET', '/api/does-not-exist', { token }), 404, 'NOT_FOUND');
   assertErrorFormat(await call('GET', '/nowhere'), 404, 'NOT_FOUND');
+  // 沒登入時，/api/ 底下不存在的路徑和存在的一樣回 401：未登入的人分不出哪些路徑存在。
+  assertErrorFormat(await call('GET', '/api/does-not-exist'), 401, 'UNAUTHORIZED');
 });
 
 test('ApiError 轉成對應的狀態碼、錯誤碼與額外欄位', async () => {
@@ -116,7 +119,7 @@ test('loadConfig：合法的 HOST（IPv4、IPv6、主機名稱）都接受', () 
 });
 
 test('ApiError：5xx 會寫進日誌，4xx 不會', async () => {
-  const { app, call, logs } = await createTestApp();
+  const { app, call, logs } = await createTestApp({ openRoutes: ['GET /api/_test/unavailable'] });
   app.get('/api/_test/unavailable', () => {
     throw new ApiError(503, 'DB_UNAVAILABLE', 'Service unavailable');
   });
@@ -138,7 +141,7 @@ test('ApiError：狀態碼不是 400–599 的整數時，建構時就丟 RangeE
   assert.equal(new ApiError(400, 'X').status, 400);
   assert.equal(new ApiError(599, 'X').status, 599);
 
-  const { app, call, logs } = await createTestApp();
+  const { app, call, logs } = await createTestApp({ openRoutes: ['GET /api/_test/bad-status'] });
   app.get('/api/_test/bad-status', () => {
     throw new ApiError(200, 'NOT_AN_ERROR');
   });
