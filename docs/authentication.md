@@ -1,6 +1,6 @@
 # 認證與限流
 
-「拿著 Token 的請求 → 認出是哪位成員」這一段，以及每位成員的請求頻率上限。人類怎麼拿到 Token（帳號密碼登入）見 [login.md](login.md)；AI 的 Token 要到 Day 21 才有發放的流程，測試直接寫進資料庫。
+「拿著 Token 的請求 → 認出是哪位成員」這一段，以及每位成員的請求頻率上限。人類怎麼拿到 Token 見 [login.md](login.md)（帳號密碼）與 [invites-pairing.md](invites-pairing.md)（邀請、配對），裝置登入的期限與登出見 [devices.md](devices.md)；AI 的 Token 要到 Day 21 才有發放的流程，測試直接寫進資料庫。
 
 ## Token
 
@@ -34,7 +34,7 @@
 | 成員不是 `active` | 401 `UNAUTHORIZED` |
 | 裝置登入對應的成員不是人類 | 401 `UNAUTHORIZED` |
 | AI 的所屬人類不是 `active`（或不是人類） | 401 `UNAUTHORIZED` |
-| 裝置已登出（`revoked_at`）或過期（`expires_at`） | 401 `UNAUTHORIZED` |
+| 裝置已登出（`revoked_at`）、閒置太久（`expires_at`）或超過絕對期限（從 `created_at` 起算） | 401 `UNAUTHORIZED` |
 | AI Token 過期（`token_expires_at` 不是 0 且已過） | 401 `TOKEN_EXPIRED` |
 | `/api/` 底下不存在的路徑，沒帶有效的 Token | 401 `UNAUTHORIZED` |
 
@@ -54,9 +54,9 @@ handler 取成員用這三個函式，不直接讀 `c.get('me')`：
 
 ## 公開路徑清單
 
-[src/auth/open-routes.js](../src/auth/open-routes.js) 是一個寫死的陣列，目前有三條：`GET /api/health`、`POST /api/auth/password`、`POST /api/setup/first-admin`。`/api/` 底下的路由預設都要認證，只有清單裡的不用。
+[src/auth/open-routes.js](../src/auth/open-routes.js) 是一個寫死的陣列，目前有七條：`GET /api/health`、`POST /api/auth/password`、`POST /api/setup/first-admin`、`POST /api/auth/invite/peek`、`POST /api/auth/invite`、`POST /api/auth/pair/start`、`POST /api/auth/pair/claim`。輸入配對顯示碼的 `POST /api/devices/pair/confirm` 與登出的 `POST /api/auth/logout` 雖然和登入有關，但都要登入，不在清單裡。`/api/` 底下的路由預設都要認證，只有清單裡的不用。
 
-每一項是「方法＋註冊時的樣式」，例如之後的 `POST /api/setup/:key`。中介層比對的是 **Hono 路由器自己選出的下一條路由**（`hono/route` 的 `matchedRoutes()`），不是自己再解析一次請求路徑。原因：自己寫的第二套比對只要和路由器的看法有一點不同（大小寫、結尾斜線、`%2f`），就會出現「中介層認為公開、路由器卻交給另一個 handler」的繞過。之後有公開的樣式（例如 `POST /api/setup/:key`）與要登入的固定路徑重疊時，也是照實際會執行的那一條判斷。登入的路由用明確的路徑註冊（`POST /api/auth/password`），不是 SPEC 寫的 `POST /api/auth/:method`，清單上看得出公開的是哪一種登入方式。
+每一項是「方法＋註冊時的樣式」，例如之後的 `POST /api/setup/:key`。中介層比對的是 **Hono 路由器自己選出的下一條路由**（`hono/route` 的 `matchedRoutes()`），不是自己再解析一次請求路徑。原因：自己寫的第二套比對只要和路由器的看法有一點不同（大小寫、結尾斜線、`%2f`），就會出現「中介層認為公開、路由器卻交給另一個 handler」的繞過。之後有公開的樣式（例如 `POST /api/setup/:key`）與要登入的固定路徑重疊時，也是照實際會執行的那一條判斷。登入的路由用明確的路徑註冊（`POST /api/auth/password`、`POST /api/auth/invite`…），不是 SPEC 寫的 `POST /api/auth/:method`，清單上看得出公開的是哪幾種登入方式；`/api/auth/` 底下也因此可以有要登入的路由（`POST /api/auth/logout`）。
 
 `HEAD` 請求在 Hono 裡是以 `GET` 比對的，所以清單裡的 `GET /api/health` 也讓 `HEAD /api/health` 不用 Token；不需要、也不能另外列一條 `HEAD`。
 

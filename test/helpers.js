@@ -126,14 +126,16 @@ let seedCounter = 0;
 
 /**
  * 直接在資料庫建立一位人類，並給他一台已登入的裝置。回傳 { id, token, deviceId, name }。
- * token 是原文，資料庫裡只有雜湊。登入流程做出來之前（Day 5、6），測試都用這個取得身分。
+ * token 是原文，資料庫裡只有雜湊。需要某個身分、但不是在測登入本身的測試用這個。
+ * 裝置的閒置期限預設是建立後一小時；會把時間快轉更久的測試要傳 expiresAt。
  */
-export async function seedHuman(db, { name, status = 'active', isAdmin = false, expiresAt, revokedAt = null } = {}) {
+export async function seedHuman(db, { name, status = 'active', isAdmin = false, at, expiresAt, revokedAt = null } = {}) {
   const n = ++seedCounter;
   const id = randId('p');
   const deviceId = randId('dev');
   const token = newToken(TOKEN_PREFIX.device);
-  const t = Date.now();
+  // at：成員與裝置的建立時間。測試把 now 固定在別的時間點時要傳，否則裝置的絕對期限是從真實時間起算的。
+  const t = at ?? Date.now();
   name ??= `human-${n}`;
   await db.batch([
     {
@@ -141,8 +143,8 @@ export async function seedHuman(db, { name, status = 'active', isAdmin = false, 
       params: [id, 'human', name, `H${n}`, status, isAdmin ? 1 : 0, t, t],
     },
     {
-      sql: 'INSERT INTO devices (id, participant_id, token_hash, created_at, expires_at, revoked_at) VALUES (?, ?, ?, ?, ?, ?)',
-      params: [deviceId, id, await hashToken(token), t, expiresAt ?? t + 3_600_000, revokedAt],
+      sql: 'INSERT INTO devices (id, participant_id, token_hash, created_at, last_used_at, expires_at, revoked_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+      params: [deviceId, id, await hashToken(token), t, t, expiresAt ?? t + 3_600_000, revokedAt],
     },
   ]);
   return { id, token, deviceId, name };
@@ -166,18 +168,18 @@ export async function seedAi(db, { ownerId, name, status = 'active', expiresAt =
  * 建立測試用的 app，不開埠。沒傳 db 就建立一個新的記憶體資料庫。
  * testRoutes: false 時和正式環境組出來的 app 完全一樣（沒有 /api/_test/*，公開清單只有正式的那一份）。
  * openRoutes：這支測試自己臨時加的路由裡不需要登入的（'方法 樣式'）。
- * now、memberLimiter、loginThrottle 交給 createApp()。passwords 沒傳就用 createTestPasswords()（小的 N）。
+ * now、memberLimiter、loginThrottle、pairing 交給 createApp()。passwords 沒傳就用 createTestPasswords()（小的 N）。
  * 用戶端 IP 讀 x-test-ip 標頭（testClientIp）。
  * 只收列出來的選項：config、db、logger 不能從外面換掉，回傳的 logs 與 config 才一定是這個 app 實際在用的。
  */
-export async function createTestApp({ env = {}, db, testRoutes = true, openRoutes = [], now, memberLimiter, passwords, loginThrottle } = {}) {
+export async function createTestApp({ env = {}, db, testRoutes = true, openRoutes = [], now, memberLimiter, passwords, loginThrottle, pairing } = {}) {
   db ??= await createTestDb();
   passwords ??= createTestPasswords();
   const logs = [];
   const logger = { error: (...args) => logs.push(args) };
   const config = loadConfig(env);
   const extraOpenRoutes = [...(testRoutes ? TEST_OPEN_ROUTES : []), ...openRoutes];
-  const app = createApp({ config, db, logger, now, memberLimiter, extraOpenRoutes, passwords, loginThrottle, clientIp: testClientIp });
+  const app = createApp({ config, db, logger, now, memberLimiter, extraOpenRoutes, passwords, loginThrottle, pairing, clientIp: testClientIp });
   if (testRoutes) addTestRoutes(app);
 
   /** call('POST', '/api/x', { token, body, headers }) → { status, headers, body, text } */

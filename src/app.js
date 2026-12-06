@@ -2,11 +2,15 @@ import { Hono } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
 import { authenticate } from './auth/authenticate.js';
 import { mustChangeGate, register as registerCredentials } from './auth/credentials.js';
+import { deviceLifetime, register as registerDevices } from './auth/devices.js';
 import { register as registerFirstRun } from './auth/first-run.js';
+import { register as registerInvites } from './auth/invites.js';
 import { register as registerLogin } from './auth/login.js';
 import { OPEN_ROUTES } from './auth/open-routes.js';
+import { register as registerPairing } from './auth/pairing.js';
 import { errorResponse, registerErrorHandlers } from './errors.js';
 import { register as registerMe } from './me.js';
+import { register as registerNotices } from './notices.js';
 import { MEMBER_RATE_LIMIT, createRateLimiter, memberRateLimit } from './ratelimit.js';
 
 /**
@@ -22,6 +26,7 @@ import { MEMBER_RATE_LIMIT, createRateLimiter, memberRateLimit } from './ratelim
  * @param {() => number} [deps.now] 目前時間（毫秒），預設 Date.now；測試用它快轉
  * @param {object} [deps.memberLimiter] 每位成員的限流計數器，預設是程序記憶體內的 createRateLimiter()
  * @param {object} [deps.loginThrottle] 登入失敗的節流，預設是存在資料庫的 createLoginThrottle()
+ * @param {object} [deps.pairing] 配對的期限與上限，預設是 src/auth/pairing.js 的 PAIRING；測試用它調小
  * @param {string[]} [deps.extraOpenRoutes] 只給測試用：額外不需要登入的路由（test/helpers.js 的 /api/_test/*）。
  *        正式的清單是 src/auth/open-routes.js，要公開一條路由就改那個檔案，不要從這裡傳。
  */
@@ -66,7 +71,7 @@ export function createApp(deps) {
   // 2. 安全標頭（Day 8）—— 在認證之前，401／403／429 的回應才會也帶著標頭。
   // 3. 認證 —— 預設拒絕：/api/* 底下只有列在 OPEN_ROUTES 的路由不用 Token。通過後 c.set('me', 成員)。
   //    所有 API 路由都要註冊在 /api/ 底下、而且在這一行之後，才會被這一層涵蓋。
-  app.use('/api/*', authenticate({ db, openRoutes: [...OPEN_ROUTES, ...extraOpenRoutes], now }));
+  app.use('/api/*', authenticate({ db, openRoutes: [...OPEN_ROUTES, ...extraOpenRoutes], deviceLifetime: deviceLifetime(config), now }));
   // 4. 限流 —— 在認證之後，才有成員 ID 可以計數。
   //    （登入等未認證端點的限流以 IP 計數，Day 5、Day 8 處理。）
   app.use('/api/*', memberRateLimit(memberLimiter));
@@ -81,6 +86,10 @@ export function createApp(deps) {
   registerLogin(app, deps);
   registerFirstRun(app, deps);
   registerCredentials(app, deps);
+  registerDevices(app, deps);
+  registerInvites(app, deps);
+  registerPairing(app, deps);
+  registerNotices(app, deps);
 
   return app;
 }

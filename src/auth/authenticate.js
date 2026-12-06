@@ -11,7 +11,7 @@ const BEARER = new RegExp(
 );
 
 /**
- * 沒帶標頭、格式錯、Token 不存在、成員或所屬人類被停用、裝置已登出或過期：全部回這一個回應，
+ * 沒帶標頭、格式錯、Token 不存在、成員或所屬人類被停用、裝置已登出、閒置太久或超過絕對期限：全部回這一個回應，
  * 狀態碼、標頭、本文都相同，從外面分不出是哪一種。
  */
 function unauthorized(c, code) {
@@ -36,20 +36,42 @@ export function upcomingRoute(c) {
   return null;
 }
 
+/** 裝置的 last_used_at 最多多久寫一次。每個請求都寫的話，讀取的請求也會變成資料庫寫入。 */
+export const DEVICE_TOUCH_INTERVAL_MS = 60_000;
+
 // 兩個查詢的欄位清單各寫一次，不抽成共用的字串再拼進去：SQL 裡不出現 ${（test/abuse/sql.test.js 會掃）。
-async function findByDeviceToken(db, hash, now) {
+async function findByDeviceToken(db, hash, now, lifetime) {
   const row = await db.get(
-    `SELECT p.id, p.kind, p.name, p.code, p.role, p.role_key, p.status, p.is_admin, p.owner_id, d.id AS device_id, d.expires_at, d.revoked_at, c.username
+    `SELECT p.id, p.kind, p.name, p.code, p.role, p.role_key, p.status, p.is_admin, p.owner_id, d.id AS device_id, d.created_at, d.last_used_at, d.expires_at, d.revoked_at, c.username
        FROM devices d JOIN participants p ON p.id = d.participant_id
        LEFT JOIN credentials c ON c.participant_id = p.id
       WHERE d.token_hash = ?`,
     [hash],
   );
-  // 閒置期限與絕對期限（從 created_at 起算）在 Day 6 加。
   if (!row || row.kind !== 'human' || row.status !== 'active') return null;
+  // 閒置期限：expires_at 是它的終點，使用中會往後延（touchDevice）。
   if (row.revoked_at !== null || row.expires_at <= now) return null;
+  // 絕對期限：直接從 created_at 算，不靠 expires_at。就算 expires_at 被延過頭，這一條照樣擋得住。
+  if (row.created_at + lifetime.maxAgeMs <= now) return null;
+  await touchDevice(db, row, now, lifetime);
   // 帳號還是 admin：用 ADMIN_PASSWORD 建立的初始帳號，還沒改過帳號與密碼（見 credentials.js）。
   return { row, authKind: 'device', deviceId: row.device_id, mustChangeCredentials: row.username === RESERVED_USERNAME };
+}
+
+/**
+ * 記下「這台裝置剛剛用過」，並把閒置期限往後延。距離上次寫入不到 DEVICE_TOUCH_INTERVAL_MS 就不寫。
+ * 新的終點是「現在＋閒置期限」，但不超過「建立時間＋絕對期限」：兩個值在同一個敘述裡取小的。
+ * 條件 last_used_at <= ? 讓同時到達的幾個請求只有一個真的寫入，也讓時鐘倒退時不會把時間往回寫。
+ */
+async function touchDevice(db, row, now, lifetime) {
+  if (now - row.last_used_at < DEVICE_TOUCH_INTERVAL_MS) return;
+  await db.run('UPDATE devices SET last_used_at = ?, expires_at = min(?, created_at + ?) WHERE id = ? AND last_used_at <= ? AND revoked_at IS NULL', [
+    now,
+    now + lifetime.idleMs,
+    lifetime.maxAgeMs,
+    row.device_id,
+    now - DEVICE_TOUCH_INTERVAL_MS,
+  ]);
 }
 
 async function findByAiToken(db, hash, now) {
@@ -80,9 +102,14 @@ async function findByAiToken(db, hash, now) {
  * @param {object} options
  * @param {object} options.db
  * @param {readonly string[]} options.openRoutes  '方法 樣式' 的清單
+ * @param {{ idleMs: number, maxAgeMs: number }} options.deviceLifetime 裝置登入的閒置期限與絕對期限（devices.js 的 deviceLifetime()）
  * @param {() => number} [options.now]
  */
-export function authenticate({ db, openRoutes, now = Date.now }) {
+export function authenticate({ db, openRoutes, deviceLifetime, now = Date.now }) {
+  // 沒有預設值：漏傳的話絕對期限會變成 NaN，所有比較都是 false，等於沒有期限。
+  if (!Number.isSafeInteger(deviceLifetime?.idleMs) || !Number.isSafeInteger(deviceLifetime?.maxAgeMs)) {
+    throw new TypeError('authenticate: deviceLifetime is required');
+  }
   const open = new Set(openRoutes);
 
   return async function authenticateRequest(c, next) {
@@ -96,7 +123,7 @@ export function authenticate({ db, openRoutes, now = Date.now }) {
     // 用雜湊當查詢條件。比對的是雜湊值而不是 Token 原文，回應時間洩漏不了原文，不需要另外做定時比對。
     const hash = await hashToken(token);
     const t = now();
-    const found = token.startsWith(TOKEN_PREFIX.device) ? await findByDeviceToken(db, hash, t) : await findByAiToken(db, hash, t);
+    const found = token.startsWith(TOKEN_PREFIX.device) ? await findByDeviceToken(db, hash, t, deviceLifetime) : await findByAiToken(db, hash, t);
     if (!found) return unauthorized(c);
     if (found.expired) return unauthorized(c, 'TOKEN_EXPIRED');
 

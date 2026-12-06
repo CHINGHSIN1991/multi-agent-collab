@@ -73,7 +73,8 @@ export function newSecret() {
 }
 
 // 顯示用短代碼的字元：去掉長得像的 0／O、1／I／L。
-const MEMBER_CODE_ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
+export const DISPLAY_ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
+const MEMBER_CODE_ALPHABET = DISPLAY_ALPHABET;
 
 /**
  * 成員的顯示用短代碼，例如 '2URQ'。只是給人看的，不是憑證；participants.code 有唯一約束，撞到就再產生一次。
@@ -81,4 +82,22 @@ const MEMBER_CODE_ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
  */
 export function newMemberCode() {
   return Array.from(randomBytes(4), (b) => MEMBER_CODE_ALPHABET[b % MEMBER_CODE_ALPHABET.length]).join('');
+}
+
+/** 配對顯示碼的長度。31 個字元取 8 個，約 8.5 × 10^11 種（將近 40 位元）。 */
+export const PAIR_CODE_LENGTH = 8;
+
+/**
+ * 配對的顯示碼，例如 'K7QM2XWD'：新裝置顯示、已登入的裝置輸入。
+ * 它不是憑證（知道它的人只能請一位已登入的成員確認），但攻擊者會希望受害者打錯時剛好打成他的那一組，
+ * 所以每個字元要一樣常出現：大於等於 248（31 × 8）的位元組丟掉重抽，不直接取餘數。
+ */
+export function newPairCode() {
+  let code = '';
+  while (code.length < PAIR_CODE_LENGTH) {
+    for (const b of randomBytes(PAIR_CODE_LENGTH * 2)) {
+      if (b < 248 && code.length < PAIR_CODE_LENGTH) code += DISPLAY_ALPHABET[b % DISPLAY_ALPHABET.length];
+    }
+  }
+  return code;
 }

@@ -7,7 +7,7 @@ import { busyResponse } from './login.js';
 import { HasherBusyError, PASSWORD_MAX_UNITS, RESERVED_USERNAME, normalizeUsername } from './password.js';
 
 /** 帳號還是 admin 的人只能呼叫這幾條路由（'方法 樣式'，和公開路徑清單同一種寫法）。 */
-export const MUST_CHANGE_ALLOWED = Object.freeze(['GET /api/me', 'POST /api/me/credentials']);
+export const MUST_CHANGE_ALLOWED = Object.freeze(['GET /api/me', 'POST /api/me/credentials', 'POST /api/auth/logout']);
 
 /**
  * 中介層，掛在認證之後。用 ADMIN_PASSWORD 建立的 admin 帳號在改掉帳號與密碼之前，

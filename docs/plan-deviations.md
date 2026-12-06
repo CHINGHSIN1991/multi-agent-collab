@@ -32,7 +32,7 @@
 | 不認得的資料庫 | 沒有 | 有資料表但沒有 `schema_migrations` 時拒絕啟動 | 當成全新的來建表會失敗在一半，當成既有的又沒有紀錄可以比對 |
 | `DATA_DIR` 的預設值 | 沒有寫 | 程式所在資料夾的 `data/` | 見 [configuration.md](configuration.md) |
 | Node 版本 | 22 | 22.16 以上 | `node:sqlite` 從 22.13 起不用加旗標，但轉接層用到 22.16 才有的 `database.isTransaction` |
-| 驗收標準「空的 `DATA_DIR` 啟動後 `schema_migrations` 有紀錄」 | 有紀錄 | 表存在，但目前是空的 | 這張表記的是已套用的升級檔，而 `migrations/` 裡還沒有任何升級檔。測試放了一個假的升級檔來確認「全新的資料庫會把現有升級檔標為已套用」 |
+| 驗收標準「空的 `DATA_DIR` 啟動後 `schema_migrations` 有紀錄」 | 有紀錄 | 當時表存在但是空的；現在全新的站會有一筆 `001_account_notices.sql` | 這張表記的是已套用的升級檔，而當時 `migrations/` 裡還沒有任何升級檔。測試放了一個假的升級檔來確認「全新的資料庫會把現有升級檔標為已套用」 |
 | `createTestApp()` | 同步 | 回傳 Promise | 建立記憶體資料庫要跑升級機制，而它是非同步的 |
 | 分塊傳輸的 413 測試 | 一次 | 連線被關掉而沒有回應時最多重試兩次，每次印一行 | 測試檔變多之後，原本就存在的競態開始偶爾出現。見 [known-limitations.md](known-limitations.md) |
 | `participants` 的欄位 | 照 SPEC | 只有到 Day 11 會用到的欄位 | 還用不到的欄位等用到那天再用升級檔加，順便實際走一次升級流程 |
@@ -47,8 +47,8 @@
 | `newToken()` | 沒有參數，沒有前綴 | `newToken(prefix)`，AI Token 以 `ai_` 開頭，裝置登入以 `dv_` 開頭 | 前綴決定查哪張表。AI Token 沒有前綴的話，有 1/64³ 的機率剛好以 `dv_` 開頭而查錯表。SPEC 沒有規定 AI Token 的格式 |
 | `hashToken()` | 沒有規定同步或非同步 | 非同步 | `src/` 不匯入 `node:crypto`，Web Crypto 的 `digest()` 是非同步的 |
 | 雜湊的格式 | SPEC 寫 `h:` 開頭 | 64 個十六進位字元，沒有前綴 | 欄位名稱已經是 `token_hash`，而且從來不存原文，不需要用前綴區分 |
-| 人類的 Token | 沒有寫要不要支援 | 今天就認 `devices` 表的裝置登入，檢查 `revoked_at` 與 `expires_at` | 濫用情境「停用的成員用原本的 Token」需要人類有 Token。閒置期限與絕對期限留給 Day 6 |
-| 人類那一列的 `token_hash` | SPEC 當成登入碼 | 不能當 Bearer Token 用 | Day 6 決定不做登入碼。查詢條件寫死 `kind = 'ai'` |
+| 人類的 Token | 沒有寫要不要支援 | 今天就認 `devices` 表的裝置登入，檢查 `revoked_at` 與 `expires_at` | 濫用情境「停用的成員用原本的 Token」需要人類有 Token。閒置期限與絕對期限後來加上了，見 [devices.md](devices.md) |
+| 人類那一列的 `token_hash` | SPEC 當成登入碼 | 不能當 Bearer Token 用 | 不做登入碼（見 [devices.md](devices.md)）。查詢條件寫死 `kind = 'ai'` |
 | 限流表滿了怎麼辦 | 只寫「要有大小上限與過期清理」 | 先清過期的，還是滿就丟掉最舊的一項 | 拒絕新的鍵會讓「製造很多鍵」變成擋住所有人的手段。見 [authentication.md](authentication.md) 的「限流」 |
 | 限流的設定 | 沒有寫 | 寫死的常數（120 次、60 秒、10,000 個鍵），沒有環境變數 | SPEC §14.2 沒有列對應的環境變數。計數器可以從 `deps.memberLimiter` 換掉 |
 | 時間的來源 | 沒有 | `createApp` 收 `deps.now` | 「一分鐘後恢復」與 Token 過期的測試不用真的等 |
@@ -84,7 +84,39 @@
 | `ADMIN_PASSWORD` 的檢查 | 不得為 `admin` 或少於 12 碼 | 另外要通過常見密碼清單 | 和其他途徑設定密碼的規則一致 |
 | 開放註冊預設關閉 | 今天做 | 沒有做任何事 | 還沒有註冊的端點（Day 11）。沒有端點就是關閉 |
 | 稽核紀錄 | 直接寫表 | 新增 `src/audit.js`，目前只有產生 `INSERT` 的 `auditStatement()` | 登入、首次設定、改帳密三處都要寫，而且要和它記錄的事放在同一個交易裡 |
-| 裝置登入的期限 | 沒有寫 | 新增設定 `HUMAN_TOKEN_TTL_HOURS`（預設 720），照 SPEC §5.1 | 閒置期限與絕對期限在 Day 6 |
+| 裝置登入的期限 | 沒有寫 | 新增設定 `HUMAN_TOKEN_TTL_HOURS`（預設 720），照 SPEC §5.1 | 後來它成為閒置期限，另外加了絕對期限，見 [devices.md](devices.md) |
 | 回應時間的測試 | 取多次平均 | kdf 每次多等 30 毫秒，比兩組的平均；另外斷言兩者各算一次雜湊 | 真實的時間差太小，量不穩。數次數才是可靠的斷言 |
 | 「記憶體用量有界」的測試 | 量程序的記憶體 | 斷言同時進行的雜湊不超過上限 | 常駐記憶體的數字受垃圾回收影響；每次雜湊的用量是固定的，數量有界就是用量有界 |
 | `newSecret()`、`newMemberCode()` | 沒有 | 加在 `src/auth/tokens.js` | 設定碼不是 Bearer Token，不能用有前綴的 `newToken()`；建立成員需要顯示用的短代碼 |
+
+## 裝置登入、邀請、配對（[plan/day-06-devices-invites-pairing.md](../plan/day-06-devices-invites-pairing.md)）
+
+| 項目 | 計畫 | 實際 | 原因 |
+|---|---|---|---|
+| 檔案的切分 | 邀請與配對放在 `src/auth/login.js` | 各自一個檔案：`src/auth/invites.js`、`src/auth/pairing.js`；`login.js` 只留密碼登入 | 三種登入方式加起來超過 500 行；共用的「發裝置登入」集中在 `devices.js` |
+| `devices` 加 `created_at`、`last_used_at` | 今天加 | 兩欄在建表時就有了，沒有新增 | 資料庫那一批已經照反向流程與兩個期限建表 |
+| `account_notices` | 寫一筆通知 | 這張表原本不存在：新增第一個升級檔 `001_account_notices.sql`，並加上 `GET /api/me/notices`、`POST /api/me/notices/read` | 沒有讀取的 API，通知就沒有人看得到 |
+| 第一個升級檔 | 沒有提到 | 另外加了「舊結構＋全部升級檔＝`schema.sql`」的測試與 `test/fixtures/schema-baseline.sql` | [known-limitations.md](known-limitations.md) 原本記著「加第一個升級檔時要補上」 |
+| 兩個期限的設定 | 閒置 30 天、絕對 90 天 | 閒置沿用 `HUMAN_TOKEN_TTL_HOURS`（預設 720 小時），絕對是新的 `HUMAN_TOKEN_MAX_DAYS`（預設 90）；前者比後者長就拒絕啟動 | 計畫沒有說要不要能設定。沿用既有的變數，預設值剛好就是 30 天 |
+| `devices.expires_at` | 沒有提到 | 意義改成「閒置期限的終點」，存的值不超過絕對期限；絕對期限另外從 `created_at` 直接算 | 升級機制還不能刪欄位。絕對期限不靠一個會被更新的欄位 |
+| 登入的回應 | 沒有提到 | 多一個 `absoluteExpiresAt`；`expiresAt` 現在是閒置期限的終點 | 用戶端要知道什麼時候一定得重新登入 |
+| 「邀請已用」與「建立成員」的順序 | 用 `UPDATE ... WHERE used_at IS NULL` 並檢查影響列數 | 先有條件地建立成員，再用 `UPDATE ... WHERE used_at IS NULL` 標記，兩個的影響列數都檢查 | `batch` 不是互動式交易，而且 `invites.used_by` 是指向成員的外鍵。見 [invites-pairing.md](invites-pairing.md) |
+| 用邀請時的帳號密碼 | 沒有提到 | 必填 | 裝置登入最長 90 天，沒有密碼的人到期後沒有任何辦法再登入 |
+| 新成員的名稱 | 沒有提到 | 用邀請預帶的名稱，受邀的人不能改 | 名稱的修改屬於成員管理（Day 11） |
+| 邀請預帶的專案 | 可預帶專案與角色 | 角色寫進成員；專案只檢查存在、存在邀請裡，用邀請時還不會加入 | 專案成員的資料表在 Day 9 |
+| `GET /api/invites` | 沒有列 | 新增 | 重新產生與取消要帶邀請的 ID，管理員要有地方查 |
+| 重新產生的有效時間 | 沒有提到 | 本文帶 `expiresIn`，沒帶就是 24 小時；過期的邀請也可以重新產生 | 沒有存原本選的有效時間 |
+| 無效邀請的狀態碼 | 回應內容相同 | 用邀請回 403 `INVITE_INVALID`，peek 回 200 `{ valid: false }` | 和首次設定碼無效時的 403 一致 |
+| 邀請連結的網址 | 沒有提到 | 回應給 `code` 與 `path`（`/invite#code=…`），不給完整網址 | 伺服器還不知道自己對外的網址（Day 8 的 `APP_URL`）。放在 `#` 後面不會留在存取日誌裡 |
+| 重設登入（`invites.participant_id`） | 沒有列在要做的事 | 不做；這種邀請一律當成無效 | 威脅模型的 G-1 要在這裡決定。見 [threat-model.md](threat-model.md) 的 5.4 |
+| 確認的兩個步驟 | 先回傳發起資訊，使用者再按一次確認才綁定 | 同一個端點：只帶 `code` 回資訊，帶 `code` 與第一步回傳的 `id` 才綁定 | 綁定的一定是使用者看過資訊的那一筆；沒有先取得資訊的用戶端拿不到 `id` |
+| 確認的失敗次數 | 每位成員每 5 分鐘最多錯 5 次 | 同，而且先記再查；看資訊那一步也計數；格式不對的代碼不計數 | 看資訊那一步本身就能用來試代碼。同時送 50 個錯的只有 5 個被查 |
+| 配對的期限 | 5 分鐘有效 | 從發起到領走一共 5 分鐘，確認不會延長 | 一個期限比較好推理 |
+| 「未完成的配對」 | 沒有定義 | 還沒被領走、也還沒過期；已確認但沒領走的也算 | 它還佔著一組顯示碼 |
+| 顯示碼的儲存 | 沒有提到 | 存原文 | 要用它查詢；它不是憑證，5 分鐘失效。領取要的配對 ID 只存雜湊 |
+| IP 概略位置 | 確認畫面顯示瀏覽器、IP 概略位置、時間 | 回 IP 本身、從 `User-Agent` 猜的固定用字、發起時間 | 沒有地理位置的資料庫，零相依的原則下不加。標頭原文不存不顯示，見 [devices.md](devices.md) |
+| 過期的配對 | 沒有提到 | 每次發起時順手刪掉 | 沒有排程（Day 20），而表的大小要有上限 |
+| 稽核事件 | 新裝置登入寫 `audit_log` | `device.new`、`device.logout`、`invite.create`／`regenerate`／`cancel`／`use`、`pair.confirm`、`pair.fail` | 名稱照 Day 7 預定的事件清單，多出來的那幾個到時候補進常數 |
+| `auditStatement()` | 沒有提到 | 多一個 `ifDevice` 選項；有幾筆稽核紀錄是直接寫在各模組的 `INSERT … SELECT` | 它們要以同一個交易裡前面的結果為條件。Day 7 整理稽核模組時一起收 |
+| 「先改初始帳密」的放行清單 | 沒有提到 | 加了 `POST /api/auth/logout` | 任何人都應該能登出 |
+| `test/abuse/session.test.js` 的內容 | 9 條 | 9 條，其中「同時送兩個」實際送 20 個、另外加了同 IP 50 個與 300 個 IP 的並行測試 | 兩個請求不一定撞得到空隙 |

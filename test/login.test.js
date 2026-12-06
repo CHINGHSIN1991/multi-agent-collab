@@ -13,7 +13,7 @@ const T0 = 1_800_000_000_000;
 async function setup(options = {}) {
   const clock = { t: T0 };
   const ctx = await createTestApp({ now: () => clock.t, ...options });
-  const alice = await seedHuman(ctx.db, { name: 'Alice', expiresAt: T0 + 3_600_000 });
+  const alice = await seedHuman(ctx.db, { name: 'Alice', at: T0 });
   await seedCredentials(ctx.db, ctx.passwords, { participantId: alice.id, username: 'alice', password: PASSWORD });
   const login = (username, password, ip = '10.0.0.1') =>
     ctx.call('POST', '/api/auth/password', { body: { username, password }, headers: { 'x-test-ip': ip } });
@@ -27,10 +27,11 @@ test('帳號密碼正確：發一組裝置登入，拿它呼叫 GET /api/me 回 
   const res = await login('alice', PASSWORD);
   assert.equal(res.status, 200);
   assert.match(res.body.token, /^dv_[A-Za-z0-9_-]{43}$/);
-  assert.deepEqual(Object.keys(res.body).sort(), ['expiresAt', 'member', 'mustChangeCredentials', 'token']);
+  assert.deepEqual(Object.keys(res.body).sort(), ['absoluteExpiresAt', 'expiresAt', 'member', 'mustChangeCredentials', 'token']);
   assert.deepEqual(res.body.member, { id: alice.id, name: 'Alice', isAdmin: false });
   assert.equal(res.body.mustChangeCredentials, false);
-  assert.equal(res.body.expiresAt, T0 + 720 * 3_600_000); // HUMAN_TOKEN_TTL_HOURS 預設 720
+  assert.equal(res.body.expiresAt, T0 + 720 * 3_600_000); // 閒置期限：HUMAN_TOKEN_TTL_HOURS 預設 720
+  assert.equal(res.body.absoluteExpiresAt, T0 + 90 * 24 * 3_600_000); // 絕對期限：HUMAN_TOKEN_MAX_DAYS 預設 90
   assert.equal(res.headers.get('cache-control'), 'no-store');
 
   const me = await call('GET', '/api/me', { token: res.body.token });
@@ -51,15 +52,19 @@ test('帳號密碼正確：發一組裝置登入，拿它呼叫 GET /api/me 回 
   assert.ok(!dump.includes(PASSWORD));
 });
 
-test('每次登入發的是不同的裝置；HUMAN_TOKEN_TTL_HOURS 決定期限，過期後回 401', async () => {
+test('每次登入發的是不同的裝置；HUMAN_TOKEN_TTL_HOURS 是閒置期限，這麼久沒用就回 401', async () => {
   const { login, call, clock } = await setup({ env: { HUMAN_TOKEN_TTL_HOURS: '2' } });
   const a = await login('alice', PASSWORD);
   const b = await login('alice', PASSWORD);
   assert.notEqual(a.body.token, b.body.token);
   assert.equal(a.body.expiresAt, T0 + 2 * 3_600_000);
+  // a 在期限前一毫秒用了一次，期限往後延；b 一直沒用。（延長與絕對期限的細節在 test/devices.test.js。）
   clock.t = T0 + 2 * 3_600_000 - 1;
   assert.equal((await call('GET', '/api/me', { token: a.body.token })).status, 200);
   clock.t = T0 + 2 * 3_600_000;
+  assert.equal((await call('GET', '/api/me', { token: a.body.token })).status, 200);
+  assert.equal((await call('GET', '/api/me', { token: b.body.token })).status, 401);
+  clock.t = T0 + 4 * 3_600_000 - 1;
   assert.equal((await call('GET', '/api/me', { token: a.body.token })).status, 401);
 });
 
@@ -113,9 +118,11 @@ test('每次登入成功與失敗都寫入 audit_log，內容不含密碼', asyn
     { at: T0, event: 'login.fail', actor_id: null, target: null, ip: '10.0.2.2', result: 'fail', detail: 'no_such_account' },
     { at: T0, event: 'login.fail', actor_id: null, target: null, ip: '10.0.2.3', result: 'fail', detail: 'malformed' },
   ]);
-  assert.equal(rows.length, 4);
-  assert.deepEqual({ ...rows[3], detail: '' }, { at: T0, event: 'login.ok', actor_id: alice.id, target: 'alice', ip: '10.0.2.4', result: 'ok', detail: '' });
-  assert.match(rows[3].detail, /^device dev_[A-Za-z0-9_-]{22}$/);
+  // 登入成功寫兩筆：發了一台新的裝置（device.new，三種登入方式都有），以及這次密碼登入本身（login.ok）。
+  assert.equal(rows.length, 5);
+  const deviceId = (await db.get('SELECT id FROM devices WHERE token_hash = ?', [await hashToken(ok.body.token)])).id;
+  assert.deepEqual(rows[3], { at: T0, event: 'device.new', actor_id: alice.id, target: deviceId, ip: '10.0.2.4', result: 'ok', detail: 'via password' });
+  assert.deepEqual(rows[4], { at: T0, event: 'login.ok', actor_id: alice.id, target: 'alice', ip: '10.0.2.4', result: 'ok', detail: `device ${deviceId}` });
   // 把密碼打在帳號欄：它的格式是合法的帳號，但不會出現在稽核紀錄裡。
   await login(PASSWORD, 'whatever-was-typed-1', '10.0.2.5');
   const dump = JSON.stringify(await db.all('SELECT * FROM audit_log'));

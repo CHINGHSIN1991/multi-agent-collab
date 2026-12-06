@@ -33,6 +33,34 @@ test('全新的資料庫：執行 schema.sql，升級檔只標為已套用、不
   await h.db.close();
 });
 
+// 升級檔出現之前的 schema.sql，原樣留著。舊的站就是從這個結構一路套用 migrations/ 升上來的。
+const BASELINE_SCHEMA = readFileSync(new URL('./fixtures/schema-baseline.sql', import.meta.url), 'utf8');
+
+/** 資料庫的結構：每個物件的 SQL，去掉註解、把連續的空白併成一個。註解與排版不同不算結構不同。 */
+async function structure(db) {
+  const rows = await db.all("SELECT type, name, tbl_name, sql FROM sqlite_master WHERE name NOT LIKE 'sqlite\\_%' ESCAPE '\\' ORDER BY type, name");
+  return rows.map((r) => ({ type: r.type, name: r.name, table: r.tbl_name, sql: (r.sql ?? '').replace(/--[^\n]*/g, '').replace(/\s+/g, ' ').trim() }));
+}
+
+test('舊的結構套用全部升級檔之後，和全新的站執行 schema.sql 得到的結構相同', async () => {
+  const files = readMigrationFiles(MIGRATIONS_DIR);
+  assert.ok(files.length >= 1, '沒有讀到任何升級檔');
+
+  const upgraded = harness();
+  await upgraded.run([], BASELINE_SCHEMA);
+  // 對照組：升級之前兩邊真的不一樣，否則「相同」可能只是因為升級檔什麼都沒做。
+  const fresh = harness();
+  await fresh.run(files);
+  assert.notDeepEqual(await structure(upgraded.db), await structure(fresh.db));
+
+  const result = await upgraded.run(files, BASELINE_SCHEMA);
+  assert.deepEqual(result.applied, files.map((f) => f.name));
+  assert.deepEqual(await structure(upgraded.db), await structure(fresh.db));
+  assert.deepEqual(await upgraded.applied(), await fresh.applied());
+  await upgraded.db.close();
+  await fresh.db.close();
+});
+
 test('全新的資料庫、沒有任何升級檔：版本是 0', async () => {
   const h = harness();
   assert.deepEqual(await h.run([]), { fresh: true, applied: [], version: 0 });

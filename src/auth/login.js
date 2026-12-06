@@ -1,31 +1,10 @@
-// 人類的登入。目前只有帳號密碼；邀請與配對在 Day 6，救援在 Day 7。
+// 帳號密碼登入。邀請在 invites.js，配對在 pairing.js，發裝置登入在 devices.js；救援在 Day 7。
 import { auditStatement } from '../audit.js';
 import { errorResponse, ApiError } from '../errors.js';
 import { readJson } from '../http.js';
+import { deviceLabel, deviceLifetime, issueDeviceStatements, loginResponse, prepareDevice } from './devices.js';
 import { createLoginThrottle } from './login-throttle.js';
 import { HasherBusyError, PASSWORD_MAX_UNITS, RESERVED_USERNAME, normalizeUsername } from './password.js';
-import { TOKEN_PREFIX, hashToken, newToken, randId } from './tokens.js';
-
-const HOUR_MS = 3_600_000;
-
-/**
- * 發一組裝置登入。回傳原文（只在這裡出現一次）與要放進 db.batch() 的敘述；資料庫只存雜湊。
- * 完整的裝置管理（閒置期限、絕對期限、裝置清單、登出）在 Day 6。
- */
-export async function issueDevice({ participantId, t, ttlMs }) {
-  const token = newToken(TOKEN_PREFIX.device);
-  const deviceId = randId('dev');
-  const expiresAt = t + ttlMs;
-  return {
-    token,
-    deviceId,
-    expiresAt,
-    statement: {
-      sql: 'INSERT INTO devices (id, participant_id, token_hash, created_at, last_used_at, expires_at) VALUES (?, ?, ?, ?, ?, ?)',
-      params: [deviceId, participantId, await hashToken(token), t, t, expiresAt],
-    },
-  };
-}
 
 /** 雜湊在排隊的太多了：請用戶端晚一點再試，不讓請求無限累積。 */
 export function busyResponse(c) {
@@ -37,6 +16,7 @@ export function register(app, deps) {
   const { db, config, passwords, clientIp, logger = console, now = Date.now } = deps;
   const { hasher } = passwords;
   const throttle = deps.loginThrottle ?? createLoginThrottle({ db, ipLimit: config.authFailLimit });
+  const lifetime = deviceLifetime(config);
 
   // 帳號不存在、密碼錯、帳號被停用：同一個回應，分不出是哪一種。
   const invalid = (c) => errorResponse(c, 401, 'INVALID_CREDENTIALS', 'Incorrect username or password');
@@ -99,23 +79,22 @@ export function register(app, deps) {
         if (!(err instanceof HasherBusyError)) logger.error('[login] cannot rehash the password', err);
       }
     }
-    const device = await issueDevice({ participantId: row.participant_id, t, ttlMs: config.humanTokenTtlHours * HOUR_MS });
-    await db.batch([
+    const device = await prepareDevice({ t, lifetime, label: deviceLabel(c.req.header('User-Agent')) });
+    const results = await db.batch([
+      // 裝置放第一個：它的 changes 用來確認真的建立了。成員在驗完密碼之後才被停用的話，這裡建不出來。
+      ...issueDeviceStatements(device, { participantId: row.participant_id, ip, via: 'password' }),
       ...throttle.successStatements({ username, ip }),
-      device.statement,
       // 條件裡帶舊的雜湊：同時有人改了密碼的話，不要用這次算的蓋掉它。
       ...(rehashed
         ? [{ sql: 'UPDATE credentials SET pwd_hash = ?, updated_at = ? WHERE participant_id = ? AND pwd_hash = ?', params: [rehashed, t, row.participant_id, row.pwd_hash] }]
         : []),
-      auditStatement('login.ok', { at: t, actorId: row.participant_id, target: username, ip, result: 'ok', detail: `device ${device.deviceId}` }),
+      auditStatement('login.ok', { at: t, actorId: row.participant_id, target: username, ip, result: 'ok', detail: `device ${device.deviceId}`, ifDevice: device.deviceId }),
     ]);
+    if (results[0].changes !== 1) return invalid(c);
 
-    return c.json({
-      token: device.token,
-      expiresAt: device.expiresAt,
-      member: { id: row.participant_id, name: row.name, isAdmin: row.is_admin === 1 },
-      mustChangeCredentials: username === RESERVED_USERNAME,
-    });
+    return c.json(
+      loginResponse(device, { id: row.participant_id, name: row.name, isAdmin: row.is_admin === 1, mustChangeCredentials: username === RESERVED_USERNAME }),
+    );
   });
 }
 

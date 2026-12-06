@@ -93,14 +93,19 @@ export function loadConfig(env = process.env) {
     connectionsCheckIntervalMs: readInt(env, 'CONNECTIONS_CHECK_INTERVAL_MS', { def: 5000, min: 100, max: 60_000 }),
     // 同一個 IP 在 10 分鐘內可以嘗試登入幾次，超過回 429。
     authFailLimit: readInt(env, 'AUTH_FAIL_LIMIT', { def: 10, min: 1, max: 10_000 }),
-    // 登入成功發的裝置登入多久過期。閒置期限與絕對期限在 Day 6。
+    // 裝置登入的閒置期限：這麼久沒有用就失效。使用中會往後延，但不超過下面的絕對期限。
     humanTokenTtlHours: readInt(env, 'HUMAN_TOKEN_TTL_HOURS', { def: 720, min: 1, max: 8760 }),
+    // 裝置登入的絕對期限：從登入那一刻起算，到期一定要重新登入，不管中間用得多勤（SECURITY-REVIEW 的 S-06）。
+    humanTokenMaxDays: readInt(env, 'HUMAN_TOKEN_MAX_DAYS', { def: 90, min: 1, max: 365 }),
     // 只在資料庫裡還沒有任何人類成員時有作用：建立帳號 admin，第一次登入必須改掉帳號與密碼。
     // null 代表沒設：不建立任何帳號，啟動時印一次性的設定連結。
     adminPassword: readAdminPassword(env),
   };
   if (config.headersTimeoutMs > config.requestTimeoutMs) {
     throw new ConfigError('HEADERS_TIMEOUT_MS must not be greater than REQUEST_TIMEOUT_MS');
+  }
+  if (config.humanTokenTtlHours > config.humanTokenMaxDays * 24) {
+    throw new ConfigError('HUMAN_TOKEN_TTL_HOURS must not be longer than HUMAN_TOKEN_MAX_DAYS');
   }
   if (config.maxJsonBodyBytes > config.maxBodyBytes) {
     throw new ConfigError('MAX_JSON_BODY_KB must not be greater than MAX_BODY_MB');

@@ -65,6 +65,20 @@ const RESERVE_IP = `
 const seconds = (ms) => Math.max(1, Math.ceil(ms / 1000));
 
 /**
+ * 固定視窗的計數，存在 login_fails：把 key 的計數加一，回傳 { count, locked_until }（locked_until 是視窗結束的時間）。
+ * 和登入的每 IP 計數是同一個敘述；配對確認的失敗次數也用它（鍵是 pair:<成員 ID>）。
+ * 一樣是「先記再做」：呼叫端先呼叫這個函式，count 超過上限就不做後面的事；成功了再用 releaseStatement() 還回去。
+ */
+export function reserveFixedWindow(db, key, t, windowMs) {
+  return db.get(RESERVE_IP, [key, t, t + windowMs]);
+}
+
+/** 把 reserveFixedWindow() 佔用的一次還回去（放進 db.batch() 或 db.run()）。 */
+export function releaseStatement(key) {
+  return { sql: 'UPDATE login_fails SET count = max(count - 1, 0) WHERE key = ?', params: [key] };
+}
+
+/**
  * @param {object} options
  * @param {object} options.db
  * @param {number} options.ipLimit  同一個 IP 在一個視窗內可以嘗試幾次（AUTH_FAIL_LIMIT）
@@ -95,7 +109,7 @@ export function createLoginThrottle({ db, ipLimit, settings = LOGIN_THROTTLE }) 
         await db.run('DELETE FROM login_fails WHERE last_at < ? AND locked_until < ?', [t - forgetAfterMs, t]);
       }
       let waitMs = 0;
-      const perIp = await db.get(RESERVE_IP, [ipKey(ip), t, t + ipWindowMs]);
+      const perIp = await reserveFixedWindow(db, ipKey(ip), t, ipWindowMs);
       if (perIp.count > ipLimit) waitMs = perIp.locked_until - t;
 
       if (username !== null) {
@@ -117,7 +131,7 @@ export function createLoginThrottle({ db, ipLimit, settings = LOGIN_THROTTLE }) 
     successStatements({ username, ip }) {
       return [
         { sql: 'DELETE FROM login_fails WHERE key = ?', params: [accountKey(username, ip)] },
-        { sql: 'UPDATE login_fails SET count = max(count - 1, 0) WHERE key = ?', params: [ipKey(ip)] },
+        releaseStatement(ipKey(ip)),
       ];
     },
 

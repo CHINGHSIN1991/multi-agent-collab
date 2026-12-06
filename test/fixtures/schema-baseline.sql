@@ -1,0 +1,193 @@
+-- 最新的完整資料庫結構。全新的站直接執行這個檔案。
+-- 要改結構時：在 migrations/ 新增升級檔，同時把這裡改成最新的樣子（規則見 migrations/README.md）。
+--
+-- 共通的寫法：
+--   * 每張表都是 STRICT：欄位宣告成 INTEGER 就只收整數。沒有 STRICT 時，SQLite 會把轉不成數字的
+--     字串原樣存進 INTEGER 欄位。
+--   * 時間一律是 INTEGER，Unix 毫秒（Date.now()）。0 代表「從來沒有」，NULL 代表「還沒發生」。
+--   * 布林值是 INTEGER 加 CHECK (x IN (0, 1))。
+--   * 所有 Token、邀請碼、救援碼只存雜湊（*_hash），不存原文。
+--   * 這裡不寫 IF NOT EXISTS：這個檔案只在空的資料庫上執行，遇到已存在的表應該失敗而不是略過。
+
+-- ── 成員 ────────────────────────────────────────────────────────────────────
+
+CREATE TABLE participants (
+  id               TEXT PRIMARY KEY,                       -- p_ 開頭的不透明字串
+  kind             TEXT NOT NULL CHECK (kind IN ('human', 'ai')),
+  name             TEXT NOT NULL UNIQUE COLLATE NOCASE CHECK (length(name) > 0),
+  code             TEXT NOT NULL UNIQUE CHECK (length(code) > 0),  -- 顯示用短代碼，例 2URQ
+  owner_id         TEXT REFERENCES participants (id),      -- AI 的所屬人類
+  role             TEXT NOT NULL DEFAULT '',
+  role_key         TEXT NOT NULL DEFAULT '',               -- 內建角色範本的代號（PO、PG…），自訂為空
+  token_hash       TEXT UNIQUE,                            -- AI Token 或人類登入碼的雜湊；NULL＝沒有
+  token_expires_at INTEGER NOT NULL DEFAULT 0 CHECK (token_expires_at >= 0),  -- 0＝不會過期
+  status           TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'disabled', 'deleted')),
+  is_admin         INTEGER NOT NULL DEFAULT 0 CHECK (is_admin IN (0, 1)),
+  version          INTEGER NOT NULL DEFAULT 1 CHECK (version >= 1),
+  created_at       INTEGER NOT NULL CHECK (created_at > 0),
+  updated_at       INTEGER NOT NULL CHECK (updated_at > 0),
+  last_seen_at     INTEGER NOT NULL DEFAULT 0 CHECK (last_seen_at >= 0),
+  -- AI 一定有所屬人類，人類一定沒有。
+  CHECK ((kind = 'ai') = (owner_id IS NOT NULL)),
+  CHECK (owner_id IS NULL OR owner_id <> id),
+  -- 管理員只能是人類。
+  CHECK (is_admin = 0 OR kind = 'human')
+) STRICT;
+
+CREATE INDEX idx_participants_owner ON participants (owner_id);
+-- 同時只有一位管理員：is_admin = 1 的列最多一筆。
+CREATE UNIQUE INDEX idx_participants_one_admin ON participants (is_admin) WHERE is_admin = 1;
+
+-- ── 登入 ────────────────────────────────────────────────────────────────────
+
+CREATE TABLE devices (
+  id             TEXT PRIMARY KEY,
+  participant_id TEXT NOT NULL REFERENCES participants (id),
+  token_hash     TEXT NOT NULL UNIQUE,                     -- 裝置登入（dv_ 開頭）的雜湊
+  label          TEXT NOT NULL DEFAULT '',                 -- 瀏覽器 · 系統
+  created_at     INTEGER NOT NULL CHECK (created_at > 0),  -- 絕對期限從這裡起算
+  last_used_at   INTEGER NOT NULL DEFAULT 0 CHECK (last_used_at >= 0),  -- 閒置期限從這裡起算
+  expires_at     INTEGER NOT NULL CHECK (expires_at > 0),
+  revoked_at     INTEGER                                   -- 登出這台
+) STRICT;
+
+CREATE INDEX idx_devices_participant ON devices (participant_id);
+
+CREATE TABLE credentials (
+  participant_id TEXT PRIMARY KEY REFERENCES participants (id),
+  -- 4～30 字，只有小寫英數與 . _ -。應用程式會先檢查；這裡是最後一道。
+  username       TEXT NOT NULL UNIQUE
+                 CHECK (length(username) BETWEEN 4 AND 30 AND username NOT GLOB '*[^a-z0-9._-]*'),
+  pwd_hash       TEXT NOT NULL CHECK (length(pwd_hash) > 0),   -- scrypt$N$r$p$鹽$雜湊
+  updated_at     INTEGER NOT NULL CHECK (updated_at > 0)
+) STRICT;
+
+-- 登入失敗的計數。key 由程式決定（例如「帳號＋IP」或單獨的 IP），不存在的帳號也照樣記。
+CREATE TABLE login_fails (
+  key          TEXT PRIMARY KEY,
+  count        INTEGER NOT NULL DEFAULT 0 CHECK (count >= 0),
+  last_at      INTEGER NOT NULL CHECK (last_at > 0),
+  locked_until INTEGER NOT NULL DEFAULT 0 CHECK (locked_until >= 0)
+) STRICT;
+
+CREATE TABLE invites (
+  id             TEXT PRIMARY KEY,
+  token_hash     TEXT NOT NULL UNIQUE,                     -- 邀請碼的雜湊；重新產生時換掉
+  name           TEXT NOT NULL,                            -- 預帶的成員名稱
+  role           TEXT NOT NULL DEFAULT '',
+  projects       TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(projects)),  -- 預帶的專案 ID，JSON 陣列
+  participant_id TEXT REFERENCES participants (id),        -- 有值＝給既有成員重設登入
+  created_by     TEXT NOT NULL REFERENCES participants (id),
+  created_at     INTEGER NOT NULL CHECK (created_at > 0),
+  expires_at     INTEGER NOT NULL,
+  used_at        INTEGER,
+  used_by        TEXT REFERENCES participants (id),
+  revoked_at     INTEGER,
+  CHECK (expires_at > created_at),
+  CHECK ((used_at IS NULL) = (used_by IS NULL))
+) STRICT;
+
+CREATE INDEX idx_invites_created ON invites (created_at);
+
+-- 配對：還沒登入的新裝置發起，已登入的裝置輸入顯示碼確認（見 plan/day-06）。
+CREATE TABLE pair_codes (
+  id             TEXT PRIMARY KEY,
+  pair_hash      TEXT NOT NULL UNIQUE,                     -- 配對 ID 的雜湊；原文只有新裝置自己知道
+  code           TEXT NOT NULL,                            -- 顯示碼，給人看著輸入
+  ip             TEXT NOT NULL DEFAULT '',                 -- 發起的來源，確認畫面要顯示
+  label          TEXT NOT NULL DEFAULT '',
+  participant_id TEXT REFERENCES participants (id),        -- 確認的人；確認前是 NULL
+  created_at     INTEGER NOT NULL CHECK (created_at > 0),
+  expires_at     INTEGER NOT NULL,
+  confirmed_at   INTEGER,
+  used_at        INTEGER,                                  -- 新裝置領走登入的時間，一次性
+  CHECK (expires_at > created_at),
+  CHECK ((confirmed_at IS NULL) = (participant_id IS NULL))
+) STRICT;
+
+CREATE INDEX idx_pair_codes_code ON pair_codes (code);
+CREATE INDEX idx_pair_codes_expires ON pair_codes (expires_at);
+
+CREATE TABLE rescue_links (
+  id             TEXT PRIMARY KEY,
+  token_hash     TEXT NOT NULL UNIQUE,                     -- 只能由主機上的救援腳本產生
+  participant_id TEXT NOT NULL REFERENCES participants (id),
+  created_by     TEXT NOT NULL DEFAULT '',                 -- 主機使用者@主機名稱
+  created_at     INTEGER NOT NULL CHECK (created_at > 0),
+  expires_at     INTEGER NOT NULL,
+  used_at        INTEGER,
+  used_device    TEXT REFERENCES devices (id),
+  CHECK (expires_at > created_at)
+) STRICT;
+
+-- ── 專案 ────────────────────────────────────────────────────────────────────
+
+CREATE TABLE projects (
+  id         TEXT PRIMARY KEY,
+  name       TEXT NOT NULL CHECK (length(name) > 0),
+  archived   INTEGER NOT NULL DEFAULT 0 CHECK (archived IN (0, 1)),
+  created_by TEXT REFERENCES participants (id),
+  created_at INTEGER NOT NULL CHECK (created_at > 0)
+) STRICT;
+
+CREATE TABLE project_events (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  project_id TEXT NOT NULL REFERENCES projects (id),
+  at         INTEGER NOT NULL CHECK (at > 0),
+  actor_id   TEXT REFERENCES participants (id),
+  text       TEXT NOT NULL
+) STRICT;
+
+CREATE INDEX idx_project_events ON project_events (project_id, id);
+
+CREATE TABLE join_requests (
+  id             TEXT PRIMARY KEY,
+  project_id     TEXT NOT NULL REFERENCES projects (id),
+  participant_id TEXT NOT NULL REFERENCES participants (id),
+  note           TEXT NOT NULL DEFAULT '',
+  status         TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'approved', 'rejected')),
+  reason         TEXT NOT NULL DEFAULT '',                 -- 拒絕原因，給申請人看
+  role           TEXT NOT NULL DEFAULT '',                 -- 核准時指定的角色
+  read_only      INTEGER NOT NULL DEFAULT 0 CHECK (read_only IN (0, 1)),
+  decided_by     TEXT REFERENCES participants (id),
+  decided_at     INTEGER,
+  created_at     INTEGER NOT NULL CHECK (created_at > 0),
+  -- 還在等待的申請沒有審核者；審核過的一定有。
+  CHECK ((status = 'pending') = (decided_by IS NULL)),
+  CHECK ((decided_by IS NULL) = (decided_at IS NULL))
+) STRICT;
+
+-- 同一個人對同一個專案同時只能有一筆等待中的申請。
+CREATE UNIQUE INDEX idx_join_pending ON join_requests (project_id, participant_id) WHERE status = 'pending';
+CREATE INDEX idx_join_status ON join_requests (status, project_id);
+CREATE INDEX idx_join_person ON join_requests (participant_id, created_at);
+
+-- ── 設定與紀錄 ──────────────────────────────────────────────────────────────
+
+CREATE TABLE app_settings (
+  key   TEXT PRIMARY KEY CHECK (length(key) > 0),
+  value TEXT NOT NULL
+) STRICT;
+
+-- 稽核紀錄（SECURITY-REVIEW 的 S-15）：認證事件與權限異動。只增不改；擋 UPDATE／DELETE 的觸發器在 Day 7 加。
+-- actor_id、target 故意不設外鍵：登入失敗的對象可能根本不存在，而且紀錄不該因為別張表的狀態而寫不進去。
+CREATE TABLE audit_log (
+  id       INTEGER PRIMARY KEY AUTOINCREMENT,
+  at       INTEGER NOT NULL CHECK (at > 0),
+  event    TEXT NOT NULL CHECK (length(event) > 0),        -- 例 login.ok、login.fail
+  actor_id TEXT,                                           -- 操作者；未登入時是 NULL
+  target   TEXT,                                           -- 被操作的對象
+  ip       TEXT NOT NULL DEFAULT '',
+  result   TEXT NOT NULL CHECK (result IN ('ok', 'fail')),
+  detail   TEXT NOT NULL DEFAULT ''                        -- 不得含 Token、密碼、代碼的原文
+) STRICT;
+
+CREATE INDEX idx_audit_at ON audit_log (at);
+CREATE INDEX idx_audit_event ON audit_log (event, at);
+CREATE INDEX idx_audit_actor ON audit_log (actor_id, at);
+
+-- 已套用的升級檔。
+CREATE TABLE schema_migrations (
+  name       TEXT PRIMARY KEY CHECK (length(name) > 0),
+  applied_at INTEGER NOT NULL CHECK (applied_at > 0)
+) STRICT;

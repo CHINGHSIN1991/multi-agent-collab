@@ -180,7 +180,7 @@ test('設了 ADMIN_PASSWORD 的新站：建立帳號 admin，登入後只能看�
     assert.equal(res.status, 403, `${method} ${path}`);
     assert.deepEqual(res.body, { error: { code: 'MUST_CHANGE_CREDENTIALS', message: 'Change the initial username and password first' } });
   }
-  assert.deepEqual([...MUST_CHANGE_ALLOWED], ['GET /api/me', 'POST /api/me/credentials']);
+  assert.deepEqual([...MUST_CHANGE_ALLOWED], ['GET /api/me', 'POST /api/me/credentials', 'POST /api/auth/logout']);
   // 公開路由不受影響；沒登入的人看到的還是 401。
   assert.equal((await call('GET', '/api/health', { token })).status, 200);
   assert.equal((await call('GET', '/api/_test/whoami')).status, 401);

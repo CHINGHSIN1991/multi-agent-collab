@@ -51,14 +51,18 @@ Hono app（大小上限 → 認證 → 限流 → 路由）      ← src/app.js
 | [src/app.js](../src/app.js) | `createApp(deps)`：建立 Hono 實例，依固定順序掛中介層與路由。各功能模組都匯出 `register(app, deps)`，在這裡依序掛上 |
 | [src/errors.js](../src/errors.js) | `ApiError(status, code, message, extra)` 與統一的錯誤格式。`onError` 把 `ApiError` 轉成對應的狀態碼，其他例外一律回固定的 500，細節只寫進日誌。`notFound` 把 Hono 預設的純文字 404 換成 JSON |
 | [src/http.js](../src/http.js) | `readJson(c)`：包住 `c.req.json()`，解析失敗或本文不是 JSON 物件時回 400 `INVALID_JSON`。所有 handler 都用它讀本文，不直接呼叫 `c.req.json()` |
-| [src/auth/tokens.js](../src/auth/tokens.js) | `newToken(prefix)`、`hashToken(token)`、`randId(prefix)`。只用 Web Crypto |
-| [src/auth/authenticate.js](../src/auth/authenticate.js) | 認證中介層，以及 `requireMember`、`requireHuman`、`requireAdmin` |
+| [src/auth/tokens.js](../src/auth/tokens.js) | `newToken(prefix)`、`hashToken(token)`、`randId(prefix)`、`newSecret()`、`newPairCode()`。只用 Web Crypto |
+| [src/auth/authenticate.js](../src/auth/authenticate.js) | 認證中介層（含裝置登入的兩個期限），以及 `requireMember`、`requireHuman`、`requireAdmin` |
 | [src/auth/open-routes.js](../src/auth/open-routes.js) | 不需要登入的路由清單。要公開一條路由只能改這裡 |
 | [src/auth/password.js](../src/auth/password.js) | 帳號與密碼的規則、雜湊字串的格式、`createPasswordHasher()`（同時進行的雜湊數量上限）。不算 scrypt 本身 |
 | [node-password.js](../node-password.js) | Node 專用：用 `node:crypto` 算 scrypt，讀常見密碼清單。`createNodePasswords()` 的結果就是 `deps.passwords` |
-| [src/auth/login.js](../src/auth/login.js)、[src/auth/login-throttle.js](../src/auth/login-throttle.js) | `POST /api/auth/password` 與登入失敗的節流 |
+| [src/auth/login.js](../src/auth/login.js)、[src/auth/login-throttle.js](../src/auth/login-throttle.js) | `POST /api/auth/password` 與登入失敗的節流。後者的固定視窗計數也給配對確認用 |
 | [src/auth/first-run.js](../src/auth/first-run.js) | `prepareFirstRun()`（啟動時呼叫）與 `POST /api/setup/first-admin` |
 | [src/auth/credentials.js](../src/auth/credentials.js) | 「先改初始帳密」的中介層與 `POST /api/me/credentials` |
+| [src/auth/devices.js](../src/auth/devices.js) | 發裝置登入（三種登入方式共用）、裝置的標籤、`GET /api/devices`、登出。見 [devices.md](devices.md) |
+| [src/auth/invites.js](../src/auth/invites.js) | 邀請連結：管理員的建立、清單、重新產生、取消；公開的 peek 與用邀請。見 [invites-pairing.md](invites-pairing.md) |
+| [src/auth/pairing.js](../src/auth/pairing.js) | 配對：新裝置發起、已登入的裝置確認、新裝置領取 |
+| [src/notices.js](../src/notices.js) | 給本人的安全通知：寫入的敘述、`GET /api/me/notices`、`POST /api/me/notices/read` |
 | [src/audit.js](../src/audit.js) | `auditStatement()`：產生寫一筆稽核紀錄的敘述 |
 | [src/ratelimit.js](../src/ratelimit.js) | `createRateLimiter()`（固定視窗、有大小上限）與以成員為鍵的中介層 |
 | [src/me.js](../src/me.js) | `GET /api/me` |
@@ -88,7 +92,7 @@ Hono 建立在 Fetch API 的 `Request` 與 `Response` 上。handler 收到的 `c
 
 ## 相依注入
 
-`createApp(deps)` 接收資料庫、設定、日誌、時間（`deps.now`）、限流計數器（`deps.memberLimiter`）、密碼雜湊與規則（`deps.passwords`）、取得用戶端 IP 的函式（`deps.clientIp`），而不是自己建立或直接讀全域的。測試可以換成記憶體資料庫與收集用的 logger，並把時間快轉；換執行環境時換一組轉接物件就好。handler 透過 `deps.db` 的 `get`、`all`、`run`、`batch` 存取資料庫。
+`createApp(deps)` 接收資料庫、設定、日誌、時間（`deps.now`）、限流計數器（`deps.memberLimiter`）、密碼雜湊與規則（`deps.passwords`）、取得用戶端 IP 的函式（`deps.clientIp`）、配對的上限（`deps.pairing`，測試用），而不是自己建立或直接讀全域的。測試可以換成記憶體資料庫與收集用的 logger，並把時間快轉；換執行環境時換一組轉接物件就好。handler 透過 `deps.db` 的 `get`、`all`、`run`、`batch` 存取資料庫。
 
 ## 換執行環境：Cloudflare Workers
 
@@ -96,7 +100,7 @@ Hono 建立在 Fetch API 的 `Request` 與 `Response` 上。handler 收到的 `c
 
 | 檔案 | 在 Workers 上 |
 |---|---|
-| `src/app.js`、`src/errors.js`、`src/http.js`、`src/auth/`、`src/me.js`、`src/audit.js` | 可以直接用。沒有碰任何 Node API（Token 的亂數與雜湊用 Web Crypto） |
+| `src/app.js`、`src/errors.js`、`src/http.js`、`src/auth/`、`src/me.js`、`src/notices.js`、`src/audit.js` | 可以直接用。沒有碰任何 Node API（Token 的亂數與雜湊用 Web Crypto） |
 | `node-password.js` | Node 專用，不搬。Web Crypto 沒有 scrypt：另外提供一個有 `derive()` 與 `equal()` 的物件給 `createPasswordHasher()`，常見密碼清單改成建置時打包 |
 | `src/ratelimit.js` | 介面可以沿用，實作要換：程序記憶體內的計數在 Workers 上無效。把另一個有 `hit(key)` 的物件從 `deps.memberLimiter` 傳入 |
 | `src/db.js`、`src/migrations.js`、`src/schema.sql` | 可以直接用。`migrate()` 的 SQL 內容與「執行整份腳本」的能力都由外部傳入 |

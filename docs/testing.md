@@ -1,6 +1,6 @@
 # 測試
 
-目前 186 個測試，其中包含 [plan/day-02-http-skeleton.md](../plan/day-02-http-skeleton.md) 列的 10 條、[plan/day-03-database.md](../plan/day-03-database.md) 列的 5 條、[plan/day-04-tokens-authn.md](../plan/day-04-tokens-authn.md) 列的 9 條與 [plan/day-05-password-first-run.md](../plan/day-05-password-first-run.md) 列的 9 條濫用情境。最早的 98 個在 Node 22.23.4 與 24.11.1 上跑過（macOS）；認證與登入這兩批新增的只在 24.11.1 上跑過。
+目前 232 個測試，其中包含 [plan/day-02-http-skeleton.md](../plan/day-02-http-skeleton.md) 列的 10 條、[plan/day-03-database.md](../plan/day-03-database.md) 列的 5 條、[plan/day-04-tokens-authn.md](../plan/day-04-tokens-authn.md) 列的 9 條、[plan/day-05-password-first-run.md](../plan/day-05-password-first-run.md) 列的 9 條與 [plan/day-06-devices-invites-pairing.md](../plan/day-06-devices-invites-pairing.md) 列的 9 條濫用情境。最早的 98 個在 Node 22.23.4 與 24.11.1 上跑過（macOS）；認證、登入、裝置與邀請配對這幾批新增的只在 24.11.1 上跑過。
 
 ```sh
 npm test          # node --test "test/**/*.test.js"，約 8 秒
@@ -25,6 +25,11 @@ npm test          # node --test "test/**/*.test.js"，約 8 秒
 | [test/login.test.js](../test/login.test.js) | `POST /api/auth/password`、稽核紀錄、帳號＋IP 的遞增等待、每個 IP 的上限 |
 | [test/first-run.test.js](../test/first-run.test.js) | 設定碼、`POST /api/setup/first-admin`、`ADMIN_PASSWORD` 與強制改帳密。後半真的啟動伺服器，對應計畫的三條驗收標準 |
 | [test/abuse/login.test.js](../test/abuse/login.test.js) | 密碼登入與首次設定的濫用情境測試，一條對應計畫的一項 |
+| [test/devices.test.js](../test/devices.test.js) | 裝置的標籤、閒置期限與絕對期限、`last_used_at` 的寫入頻率、裝置清單、兩個登出端點、安全通知 |
+| [test/invites.test.js](../test/invites.test.js) | 邀請的建立與欄位檢查、四種有效時間、peek、用邀請、重新產生、取消、清單。第一條對應計畫的驗收標準 |
+| [test/pairing.test.js](../test/pairing.test.js) | 顯示碼的格式、發起、兩段式確認、領取、期限、數量上限。第一條對應計畫的驗收標準 |
+| [test/abuse/session.test.js](../test/abuse/session.test.js) | 裝置、邀請、配對的濫用情境測試，一條對應計畫的一項。預先佔位那一條順便算出寫進威脅模型的機率 |
+| `test/fixtures/schema-baseline.sql` | 第一個升級檔出現之前的 `schema.sql`，原樣留著。`test/migrations.test.js` 用它確認「舊結構加上全部升級檔」等於現在的 `schema.sql`。**不要改它** |
 | [test/fixtures/test-server.js](../test/fixtures/test-server.js) | 測試用進入點：呼叫真的 `main()`，額外掛上測試路由，並把靜態檔資料夾指到下面兩個 |
 | `test/fixtures/web/` | 假的網頁建置產物。`index.html` 的內容是 `fixture-index`，測試靠這個字串確認「回的是 index.html」；`app.js` 用來確認靜態檔拿得到 |
 | `test/fixtures/public/poll.mjs` | 假的 AI 端腳本。確認第二個靜態資料夾也有在提供，並當路徑穿越測試的對照組 |
@@ -34,8 +39,8 @@ npm test          # node --test "test/**/*.test.js"，約 8 秒
 
 | 函式 | 用途 |
 |---|---|
-| `await createTestApp({ env, db, testRoutes, openRoutes, now, memberLimiter, passwords, loginThrottle })` | 建立不開埠的 app，回傳 `{ app, call, logs, config, db, passwords }`。沒傳 `passwords` 就用 `createTestPasswords()`。用戶端 IP 讀 `x-test-ip` 標頭，沒帶就是 `127.0.0.1`。只收這幾個選項，`config` 與 `logger` 不能從外面換掉。沒傳 `db` 就建立一個新的記憶體資料庫。`logs` 收集錯誤日誌，可以用來斷言。`testRoutes: false` 時和正式環境組出來的 app 相同。`openRoutes` 是這支測試自己臨時加的路由裡不需要登入的。`now` 用來快轉時間 |
-| `await seedHuman(db, { name, status, isAdmin, expiresAt, revokedAt })` | 直接在資料庫建立一位人類與一台已登入的裝置，回傳 `{ id, token, deviceId, name }`。登入流程做出來之前，測試都用它取得身分 |
+| `await createTestApp({ env, db, testRoutes, openRoutes, now, memberLimiter, passwords, loginThrottle, pairing })` | 建立不開埠的 app，回傳 `{ app, call, logs, config, db, passwords }`。沒傳 `passwords` 就用 `createTestPasswords()`。用戶端 IP 讀 `x-test-ip` 標頭，沒帶就是 `127.0.0.1`。只收這幾個選項，`config` 與 `logger` 不能從外面換掉。沒傳 `db` 就建立一個新的記憶體資料庫。`logs` 收集錯誤日誌，可以用來斷言。`testRoutes: false` 時和正式環境組出來的 app 相同。`openRoutes` 是這支測試自己臨時加的路由裡不需要登入的。`now` 用來快轉時間 |
+| `await seedHuman(db, { name, status, isAdmin, at, expiresAt, revokedAt })` | 直接在資料庫建立一位人類與一台已登入的裝置，回傳 `{ id, token, deviceId, name }`。`at` 是成員與裝置的建立時間（預設是真實的現在），`expiresAt` 是裝置的閒置期限（預設是建立後一小時）。需要某個身分、但不是在測登入本身的測試用它 |
 | `await seedAi(db, { ownerId, name, status, expiresAt })` | 直接在資料庫建立一隻 AI 與它的 Token，回傳 `{ id, token, name }` |
 | `createTestPasswords(options)` | 建立 `{ hasher, policy }`。規則與常見密碼清單和正式環境相同，雜湊用真的 scrypt，但 N=2^10（幾毫秒）。`options` 可以換掉 `kdf`、`params`、`maxConcurrent`、`maxQueue` |
 | `countingKdf({ delayMs })` | 包住真的 kdf，回傳 `{ kdf, state }`。`state.calls` 是被呼叫的次數，`state.peak` 是同時進行的最大數量。`delayMs` 讓每次多等一下 |
@@ -80,7 +85,12 @@ npm test          # node --test "test/**/*.test.js"，約 8 秒
 - **會被別的限制先擋下的測試，測到的是那個限制。** 1 MB 的密碼在本文大小上限就回 413，進不到登入的程式；所以另外用 900 KB 測。同一個 IP 送 100 個登入請求，第 11 個起就被每個 IP 的上限擋下；所以每個請求用不同的 IP，才走得到雜湊的排隊。
 - **比回應時間的測試要有對照組。** 「存在與不存在的帳號回應時間相近」的測試讓 kdf 每次多等 30 毫秒，並確認存在的帳號平均超過 25 毫秒：這個量法分得出有沒有算雜湊，「相近」才有意義。
 - **「應該拒絕啟動」的測試要處理它真的啟動了的情況。** `startServer()` 成功時要先 `stop()` 再讓斷言失敗，否則子程序留著，整個測試檔不會結束。
-- **種子資料的時間要跟著測試的時鐘。** `seedHuman()` 的裝置期限預設從真實時間起算；測試把 `now` 固定在別的時間點時要傳 `expiresAt`，否則 Token 一開始就是過期的。
+- **種子資料的時間要跟著測試的時鐘。** `seedHuman()` 的時間預設從真實時間起算；測試把 `now` 固定在別的時間點時要傳 `at`，否則裝置的絕對期限是從另一個時間算的，結果會隨著執行測試的日期改變。會把時間快轉超過一小時的測試還要傳 `expiresAt`，否則種子裝置中途就閒置過期，後面的請求回 401。
+
+- **同時到達的請求要用不同的值才測得到一次性。** 同時用同一條邀請的 20 個請求各用不同的帳號：帳號相同的話，後到的會先撞到「帳號重複」，測到的是唯一約束，不是邀請只能用一次。
+- **「全部回應相同」要有一個不同的對照組。** 過期、已取消、已用過的邀請回應相同的測試，在同一個時間點先確認一條有效的邀請看得到；否則「相同」可能只是因為所有邀請都失效了。
+- **期限的測試要讓另一個期限不成立。** 「91 天前建立的裝置回 401」把閒置期限設成還有 29 天，401 才一定是絕對期限造成的；另外有一台 89 天前建立的當對照組。
+- **改到狀態的敘述要測重複送出。** 登出同一台裝置兩次的測試抓到過一個錯：稽核紀錄的條件寫成「這一台已經登出了」，重複的請求也符合，多寫了一筆。
 
 升級機制的測試用環境變數 `TEST_MIGRATIONS_DIR` 把升級檔資料夾指到暫存資料夾（只有 `test/fixtures/test-server.js` 認得這個變數），不會在正式的 `migrations/` 裡留下測試檔。
 

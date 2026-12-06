@@ -363,6 +363,7 @@ test('createTestApp：每次都有一個已建好結構、互不相干的記憶�
 // ── schema.sql ──────────────────────────────────────────────────────────────
 
 const TABLES = [
+  'account_notices',
   'app_settings',
   'audit_log',
   'credentials',
@@ -378,7 +379,7 @@ const TABLES = [
   'schema_migrations',
 ];
 
-test('schema.sql：計畫列的 13 張表都在，而且全部是 STRICT', async () => {
+test('schema.sql：計畫列的 13 張表加上 account_notices 都在，而且全部是 STRICT', async () => {
   const db = await createTestDb();
   const rows = await db.all("SELECT name, strict FROM pragma_table_list WHERE schema = 'main' AND type = 'table' AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\' ORDER BY name");
   assert.deepEqual(rows.map((r) => r.name), TABLES);

@@ -47,7 +47,7 @@ CREATE TABLE devices (
   label          TEXT NOT NULL DEFAULT '',                 -- 瀏覽器 · 系統
   created_at     INTEGER NOT NULL CHECK (created_at > 0),  -- 絕對期限從這裡起算
   last_used_at   INTEGER NOT NULL DEFAULT 0 CHECK (last_used_at >= 0),  -- 閒置期限從這裡起算
-  expires_at     INTEGER NOT NULL CHECK (expires_at > 0),
+  expires_at     INTEGER NOT NULL CHECK (expires_at > 0),  -- 閒置期限的終點；使用中會往後延，但不超過絕對期限
   revoked_at     INTEGER                                   -- 登出這台
 ) STRICT;
 
@@ -185,6 +185,18 @@ CREATE TABLE audit_log (
 CREATE INDEX idx_audit_at ON audit_log (at);
 CREATE INDEX idx_audit_event ON audit_log (event, at);
 CREATE INDEX idx_audit_actor ON audit_log (actor_id, at);
+
+-- 只給本人看的安全通知（例如「有新的裝置登入了你的帳號」）。寫入的人是伺服器，本人只能讀與標為已讀。
+CREATE TABLE account_notices (
+  id             INTEGER PRIMARY KEY AUTOINCREMENT,
+  participant_id TEXT NOT NULL REFERENCES participants (id),
+  at             INTEGER NOT NULL CHECK (at > 0),
+  kind           TEXT NOT NULL CHECK (length(kind) > 0),         -- 例 device.new
+  detail         TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(detail)),  -- JSON 物件；不得含 Token、密碼、代碼的原文
+  read_at        INTEGER                                         -- 本人標為已讀的時間
+) STRICT;
+
+CREATE INDEX idx_account_notices_person ON account_notices (participant_id, id);
 
 -- 已套用的升級檔。
 CREATE TABLE schema_migrations (

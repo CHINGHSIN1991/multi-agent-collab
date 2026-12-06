@@ -83,13 +83,13 @@ curl -X POST localhost:3000/api/auth/password \
 
 | 情況 | 回應 |
 |---|---|
-| 成功 | 200 `{ token, expiresAt, member: { id, name, isAdmin }, mustChangeCredentials }` |
+| 成功 | 200 `{ token, expiresAt, absoluteExpiresAt, member: { id, name, isAdmin }, mustChangeCredentials }` |
 | 少了欄位、型別不對、不是 JSON | 400。不算一次登入嘗試 |
 | 密碼錯、帳號不存在、帳號被停用 | 401 `INVALID_CREDENTIALS`，訊息固定是 `Incorrect username or password` |
 | 這組帳號＋IP 還在等待，或這個 IP 超過上限 | 429 `TOO_MANY_ATTEMPTS`，帶 `Retry-After` |
 | 等著算雜湊的請求太多 | 503 `BUSY`，帶 `Retry-After: 5` |
 
-成功時發一組新的裝置登入（`dv_` 開頭，見 [authentication.md](authentication.md)），期限是 `HUMAN_TOKEN_TTL_HOURS`（預設 720 小時）。Token 原文只出現在這個回應裡，資料庫只存雜湊。所有回應都帶 `Cache-Control: no-store`。
+成功時發一組新的裝置登入（`dv_` 開頭）。它有閒置期限（`HUMAN_TOKEN_TTL_HOURS`，預設 720 小時）與絕對期限（`HUMAN_TOKEN_MAX_DAYS`，預設 90 天），細節與裝置的標籤、清單、登出見 [devices.md](devices.md)。Token 原文只出現在這個回應裡，資料庫只存雜湊。所有回應都帶 `Cache-Control: no-store`。
 
 一個請求的處理順序：
 
@@ -97,7 +97,7 @@ curl -X POST localhost:3000/api/auth/password \
 2. **先記下這次嘗試**（見下一節）。被擋下就回 429，不驗密碼。
 3. 帳號的格式不合法，或密碼長到不可能是密碼（超過 256 個 UTF-16 單位）：直接當成失敗，不算雜湊。這兩種情況和帳號存不存在無關。
 4. 查帳號，驗密碼。**帳號不存在時也算一次雜湊**（對一組沒有人知道原文的假雜湊），回應時間才和帳號存在時相近。
-5. 成功：清掉這組的失敗計數、視需要重新雜湊、發裝置登入、寫稽核紀錄，全部在一個交易內。
+5. 成功：發裝置登入、清掉這組的失敗計數、視需要重新雜湊、寫稽核紀錄與給本人的通知，全部在一個交易內。裝置的寫入以「成員仍然是啟用中的人類」為條件：在驗完密碼之後才被停用的人，這一步建不出裝置，回應和密碼錯一樣。
 
 ### 不洩漏帳號是否存在
 
@@ -208,6 +208,7 @@ curl -X POST localhost:3000/api/setup/first-admin \
 | 事件 | 什麼時候 | `target` | `detail` |
 |---|---|---|---|
 | `login.ok` | 登入成功 | 帳號 | `device <裝置 ID>` |
+| `device.new` | 發了一台新的裝置登入（密碼、邀請、配對都會寫，見 [devices.md](devices.md)） | 裝置 ID | `via password` |
 | `login.fail` | 密碼被驗過而且失敗，或輸入不可能是對的 | 帳號；帳號不存在時是 `NULL` | `wrong_password`、`no_such_account`、`account_disabled`、`malformed` |
 | `setup.first_admin` | 用設定碼建立了管理員 | 成員 ID | |
 | `setup.admin_from_env` | 用 `ADMIN_PASSWORD` 建立了初始帳號 | 成員 ID | |

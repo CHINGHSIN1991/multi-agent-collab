@@ -10,7 +10,7 @@
 | [node-db.js](../node-db.js) | Node 版的轉接層：`openDatabase(file)` 包裝 `node:sqlite`；`prepareDataDir()` 處理權限；`runScript()` 與 `setupDatabase()` 給升級機制用 |
 | [src/schema.sql](../src/schema.sql) | 最新的完整結構，目前 13 張表 |
 | [src/migrations.js](../src/migrations.js) | `migrate()`：決定要建表還是套用升級檔。SQL 內容由外部傳入，自己不讀檔 |
-| [migrations/README.md](../migrations/README.md) | 升級檔的規則。目前還沒有任何升級檔 |
+| [migrations/README.md](../migrations/README.md) | 升級檔的規則。目前有一個升級檔：`001_account_notices.sql` |
 
 `node-db.js` 放在根目錄而不是 `src/`，理由見 [architecture.md](architecture.md) 的「換執行環境」：`src/` 不匯入 `node:` 模組。
 
@@ -33,7 +33,7 @@ const me = await db.get('SELECT id, kind FROM participants WHERE token_hash = ?'
 
 - **值只能從 `params` 進去。** 沒有任何把值拼進 SQL 的輔助函式，之後也不要加。`test/abuse/sql.test.js` 會掃描程式碼，樣板字串裡同時有 SQL 與 `${` 就失敗。
 - **一開始就是非同步。** `node:sqlite` 是同步的，但 Cloudflare 的 D1 不是。現在就回傳 Promise，之後換執行環境不用改每一個 handler。
-- **`batch` 收的是敘述陣列，不是回呼函式。** D1 沒有「開始交易、做一些事、再決定要不要提交」的互動式交易。代價是交易中途不能用程式判斷；「標記邀請已用，成功才建立成員」這類邏輯要寫進 SQL 的條件裡（Day 6 處理）。
+- **`batch` 收的是敘述陣列，不是回呼函式。** D1 沒有「開始交易、做一些事、再決定要不要提交」的互動式交易。代價是交易中途不能用程式判斷；「邀請還沒用過才建立成員」這類邏輯要寫進 SQL 的條件裡（做法見 [invites-pairing.md](invites-pairing.md) 的「一次性的競爭條件」）。
 - **方法內部沒有 `await`。** 一次呼叫從頭到尾在同一個事件迴圈回合內完成，所以 `batch` 的 `BEGIN` 到 `COMMIT` 之間不會插進別的請求。
 - **錯誤一律是 `DbError`**，以 rejected Promise 的形式出現。`err.kind` 是 `unique`、`check`、`foreign_key`、`not_null`、`usage` 或 `other`，handler 可以用它把「名稱重複」轉成 409，不用解析訊息。沒被接住的 `DbError` 會被 `onError` 變成固定的 500，訊息只進日誌。
 
@@ -129,6 +129,8 @@ WAL 模式下資料庫是三個檔案：`switch.db`、`switch.db-wal`、`switch.
 | `login_fails` | 以帳號為鍵 | 以程式決定的 `key` 為鍵 | 計畫 Day 5 要同時以「帳號＋IP」與 IP 計數 |
 | 時間欄位 | 有的是 ISO 字串，有的是整數 | 全部是整數毫秒 | 一致，而且能直接比大小 |
 | `audit_log` | 沒有 | 新增 | SECURITY-REVIEW 的 S-15 |
+| `devices.expires_at` | 到期時間，使用中展延，沒有上限 | 閒置期限的終點；絕對期限另外從 `created_at` 算 | SECURITY-REVIEW 的 S-06。見 [devices.md](devices.md) |
+| `account_notices` | 有，沒有列出欄位 | `participant_id`、`at`、`kind`、`detail`（JSON）、`read_at` | 第一個升級檔 `001_account_notices.sql` 加的 |
 
 `participants` 目前只有到 Day 11 會用到的欄位。角色六題、頭像、待命時間、叫醒次數等到用到的那一天再用升級檔加上。
 
@@ -141,6 +143,7 @@ WAL 模式下資料庫是三個檔案：`switch.db`、`switch.db-wal`、`switch.
 - **升級檔一個敘述一個敘述執行**（`runScript`）。敘述的邊界由 SQLite 判斷：`prepare()` 只取第一個敘述，`sourceSQL` 說明它取到哪裡，執行完再準備下一個。不能自己用分號切開，因為觸發器的 `BEGIN…END` 裡面就有分號。這條路沒有參數，只能跑程式庫裡的檔案；業務程式拿到的 `db` 物件上沒有這個方法。
 - **升級檔裡的 `BEGIN`、`COMMIT`、`ROLLBACK` 在執行之前就被擋下。** 整份用 `exec()` 執行的話，`COMMIT; BEGIN;` 會在中途提交前半，事後檢查「還在不在交易裡」看不出來，也來不及還原。`PRAGMA` 在升級檔裡是允許的。
 - **提交之前跑 `PRAGMA foreign_key_check`**，有資料違反外鍵就整個還原。
+- **`schema.sql` 與升級檔要對得起來。** `test/fixtures/schema-baseline.sql` 是第一個升級檔出現之前的 `schema.sql`。`test/migrations.test.js` 從它開始套用 `migrations/` 裡全部的升級檔，再和直接執行 `schema.sql` 的結果比對每一張表、每一個索引的定義（去掉註解與多餘的空白之後）。只改了其中一邊，這個測試就會失敗。
 - **在開埠之前完成。** 資料庫開不了、升級失敗、資料庫比程式新時，伺服器印出一行 `[db] …` 並以代碼 1 結束。
 
 啟動時會印出做了什麼；沒有東西要做就不印：
