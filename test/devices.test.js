@@ -100,6 +100,14 @@ test('HUMAN_TOKEN_TTL_HOURS 與 HUMAN_TOKEN_MAX_DAYS 決定兩個期限；閒置
   assert.equal((await me(session.token)).status, 401);
 
   assert.throws(() => loadConfig({ HUMAN_TOKEN_TTL_HOURS: '49', HUMAN_TOKEN_MAX_DAYS: '2' }), ConfigError);
+  // 只設了閒置期限、沒聽過絕對期限的舊設定：訊息裡直接說兩個變數各要改成多少。
+  assert.throws(() => loadConfig({ HUMAN_TOKEN_TTL_HOURS: '4320' }), (err) => {
+    assert.ok(err instanceof ConfigError);
+    assert.match(err.message, /HUMAN_TOKEN_MAX_DAYS to 180 or more/);
+    assert.match(err.message, /HUMAN_TOKEN_TTL_HOURS to 2160 or less/);
+    return true;
+  });
+  assert.equal(loadConfig({ HUMAN_TOKEN_TTL_HOURS: '4320', HUMAN_TOKEN_MAX_DAYS: '180' }).humanTokenTtlHours, 4320);
   assert.equal(loadConfig({ HUMAN_TOKEN_TTL_HOURS: '48', HUMAN_TOKEN_MAX_DAYS: '2' }).humanTokenMaxDays, 2);
   assert.throws(() => loadConfig({ HUMAN_TOKEN_MAX_DAYS: '0' }), ConfigError);
   assert.equal(loadConfig({}).humanTokenMaxDays, 90);
@@ -264,7 +272,9 @@ test('每次新裝置登入都寫一筆稽核紀錄與一筆給本人的通知�
 
   const list = await call('GET', '/api/me/notices', { token: first.token });
   assert.equal(list.status, 200);
-  assert.equal(list.body.unread, 2);
+  // 「這台裝置登入了」的那一筆在這台裝置上不算未讀；另一台的那一筆才算。
+  assert.equal(list.body.unread, 1);
+  assert.deepEqual(list.body.notices.map((n) => n.thisDevice), [false, true]);
   assert.deepEqual(
     list.body.notices.map((n) => ({ at: n.at, kind: n.kind, read: n.read, label: n.detail.label, ip: n.detail.ip, via: n.detail.via })),
     [
@@ -280,12 +290,23 @@ test('每次新裝置登入都寫一筆稽核紀錄與一筆給本人的通知�
   assert.deepEqual((await call('GET', '/api/me/notices', { token: bob.token })).body, { unread: 0, notices: [] });
 
   // 標為已讀：只標到指定的編號為止，也只標自己的。
-  const older = list.body.notices[1].id;
+  const [aboutSecond, aboutFirst] = list.body.notices.map((n) => n.id);
   assert.deepEqual((await call('POST', '/api/me/notices/read', { token: bob.token, body: { upTo: 999 } })).body, { ok: true, marked: 0 });
-  assert.deepEqual((await call('POST', '/api/me/notices/read', { token: first.token, body: { upTo: older } })).body, { ok: true, marked: 1 });
+  assert.deepEqual((await call('POST', '/api/me/notices/read', { token: first.token, body: { upTo: aboutFirst } })).body, { ok: true, marked: 0 }, '指定的編號之後的不標');
+
+  // 新登入的那一台不能把「自己登入了」的那一筆標掉：用偷來的密碼登入的人不能替主人把警報關掉。
+  const asSecond = await call('GET', '/api/me/notices', { token: second.token });
+  assert.equal(asSecond.body.unread, 1, '在第二台上，未讀的是第一台的那一筆');
+  assert.deepEqual((await call('POST', '/api/me/notices/read', { token: second.token, body: { upTo: aboutSecond } })).body, { ok: true, marked: 1 }, '只標得到第一台的那一筆');
+  const stillThere = await call('GET', '/api/me/notices', { token: first.token });
+  assert.equal(stillThere.body.unread, 1, '主人的裝置上，新登入的那一筆還是未讀');
+  assert.deepEqual(stillThere.body.notices.map((n) => n.read), [false, true]);
+
+  // 由另一台（主人原本的裝置）來標才標得掉。
+  assert.deepEqual((await call('POST', '/api/me/notices/read', { token: first.token, body: { upTo: aboutSecond } })).body, { ok: true, marked: 1 });
   const after = await call('GET', '/api/me/notices', { token: first.token });
-  assert.equal(after.body.unread, 1);
-  assert.deepEqual(after.body.notices.map((n) => n.read), [false, true]);
+  assert.equal(after.body.unread, 0);
+  assert.deepEqual(after.body.notices.map((n) => n.read), [true, true]);
   for (const bad of [{}, { upTo: '1' }, { upTo: 0 }, { upTo: 1.5 }, { upTo: 2 ** 60 }]) {
     assert.equal((await call('POST', '/api/me/notices/read', { token: first.token, body: bad })).status, 400, JSON.stringify(bad));
   }
@@ -318,4 +339,57 @@ test('成員在驗完密碼之後才被停用：不發裝置，回應和密碼�
   assert.equal((await db.get('SELECT count(*) AS n FROM devices')).n, 1, '只有 seedHuman 建的那一台');
   assert.equal((await db.get("SELECT count(*) AS n FROM audit_log WHERE event IN ('device.new', 'login.ok')")).n, 0);
   assert.equal((await db.get('SELECT count(*) AS n FROM account_notices')).n, 0);
+  // 這是一次失敗的登入：留一筆失敗的紀錄，節流的計數也照失敗算（不歸零、不還回去）。
+  const fails = await db.all("SELECT target, result, detail FROM audit_log WHERE event = 'login.fail'");
+  assert.deepEqual(fails.map((r) => ({ ...r })), [{ target: 'alice', result: 'fail', detail: 'account_disabled' }]);
+  assert.equal((await db.get('SELECT count FROM login_fails WHERE key = ?', ['acct:alice|127.0.0.1'])).count, 1);
+  assert.equal((await db.get('SELECT count FROM login_fails WHERE key = ?', ['ip:127.0.0.1'])).count, 1);
 });
+
+test('調短 HUMAN_TOKEN_TTL_HOURS 對已經存在的裝置也有作用：閒置期限用現在的設定再算一次', async () => {
+  // 同一個資料庫、兩組設定，模擬「改了設定之後重新啟動」。
+  const clock = { t: T0 };
+  const before = await setup();
+  const session = await before.login();
+  assert.equal(session.expiresAt, T0 + 30 * DAY, '存進去的終點是用 720 小時算的');
+  const after = await createTestApp({ db: before.db, now: () => clock.t, env: { HUMAN_TOKEN_TTL_HOURS: '1' } });
+  const me = () => after.call('GET', '/api/me', { token: session.token });
+
+  clock.t = T0 + HOUR - 1;
+  assert.equal((await me()).status, 200);
+  const listed = (await after.call('GET', '/api/devices', { token: session.token })).body.devices.find((d) => d.current);
+  assert.equal(listed.expiresAt, listed.lastUsedAt + HOUR, '清單上的期限也是用現在的設定算的');
+  // 閒置滿一小時：存著的 expires_at 還有快 30 天，但已經不能用了，也不會因為這次請求被延長。
+  clock.t = listed.lastUsedAt + HOUR;
+  assert.equal((await me()).status, 401);
+  assert.equal((await before.device(session.token)).last_used_at, listed.lastUsedAt);
+});
+
+test('登出會作廢這位成員已確認、還沒被領走的配對', async () => {
+  const { login, call, db, alice } = await setup();
+  const bob = await seedHuman(db, { name: 'Bob', at: T0 });
+  const session = await login();
+  const pair = async (token) => {
+    const started = (await call('POST', '/api/auth/pair/start', { body: {}, headers: { 'x-test-ip': '10.9.9.9' } })).body;
+    const shown = await call('POST', '/api/devices/pair/confirm', { token, body: { code: started.code } });
+    assert.equal((await call('POST', '/api/devices/pair/confirm', { token, body: { code: started.code, id: shown.body.id } })).status, 200);
+    return started.pairId;
+  };
+  const claim = (pairId) => call('POST', '/api/auth/pair/claim', { body: { pairId } });
+  const mine = await pair(session.token);
+  const bobs = await pair(bob.token);
+  const unconfirmed = (await call('POST', '/api/auth/pair/start', { body: {}, headers: { 'x-test-ip': '10.9.9.8' } })).body.pairId;
+
+  // 登不出去的請求（別人的裝置）什麼都不作廢。
+  assert.equal((await call('POST', `/api/devices/${bob.deviceId}/logout`, { token: session.token })).status, 404);
+  assert.equal((await db.get('SELECT count(*) AS n FROM pair_codes')).n, 3);
+
+  // Alice 確認之後覺得不對，登出的是另一台（不是用來確認的那一台）：那筆配對一樣領不到了。
+  assert.equal((await call('POST', `/api/devices/${alice.deviceId}/logout`, { token: session.token })).status, 200);
+  assert.equal((await claim(mine)).status, 404);
+  assert.equal((await db.get('SELECT count(*) AS n FROM devices WHERE participant_id = ?', [alice.id])).n, 2, '沒有多出新的裝置');
+  // 別人的配對、還沒有人確認的配對不受影響。
+  assert.equal((await claim(unconfirmed)).body.status, 'pending');
+  assert.equal((await claim(bobs)).body.status, 'confirmed');
+});
+

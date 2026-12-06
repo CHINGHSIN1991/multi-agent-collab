@@ -105,9 +105,16 @@ export function register(app, deps) {
         return c.json({ pairId, code: formatPairCode(code), expiresAt }, 201);
       }
     }
-    // 每個 IP 的上限與全站的上限回同一個回應。最早的一筆過期之後就有空位。
-    const earliest = await db.get('SELECT min(expires_at) AS at FROM pair_codes WHERE used_at IS NULL AND expires_at > ?', [t]);
-    c.header('Retry-After', String(seconds((earliest?.at ?? t + settings.ttlMs) - t)));
+    // 每個 IP 的上限與全站的上限回同一個回應。Retry-After 是「這個用戶端最早什麼時候有空位」：
+    // 撞到的是自己 IP 的上限時，要等的是自己最早的那一筆過期，不是全站最早的那一筆（那一筆過期了，這個 IP 還是滿的）。
+    const busy = await db.get(
+      `SELECT (SELECT count(*) FROM pair_codes WHERE ip = ? AND used_at IS NULL AND expires_at > ?) AS mine,
+              (SELECT min(expires_at) FROM pair_codes WHERE ip = ? AND used_at IS NULL AND expires_at > ?) AS mine_at,
+              (SELECT min(expires_at) FROM pair_codes WHERE used_at IS NULL AND expires_at > ?) AS any_at`,
+      [ip, t, ip, t, t],
+    );
+    const freeAt = (busy.mine >= settings.perIp ? busy.mine_at : busy.any_at) ?? t + settings.ttlMs;
+    c.header('Retry-After', String(seconds(freeAt - t)));
     return errorResponse(c, 429, 'TOO_MANY_PAIRINGS', 'Too many pairings in progress, try again later');
   });
 
@@ -169,7 +176,18 @@ export function register(app, deps) {
         params: [me.id, t, body.id, code, t],
       },
     ]);
-    if (bound.changes !== 1) return notFound();
+    if (bound.changes === 1) return c.json({ id: body.id, confirmed: true });
+    // 沒有綁到：可能是同一個請求送了第二次（連按兩下、逾時後重送），第一次已經綁定了。
+    // 這筆配對如果已經是我確認的、還沒過期，結果和第一次相同：回成功，把佔用的那一次還回去，不記成失敗。
+    // 條件裡有 participant_id = 我：別人確認過的配對，對我來說仍然是「沒有這筆」。
+    const mine = await db.get('SELECT 1 AS found FROM pair_codes WHERE id = ? AND code = ? AND participant_id = ? AND confirmed_at IS NOT NULL AND expires_at > ?', [
+      body.id,
+      code,
+      me.id,
+      t,
+    ]);
+    if (!mine) return notFound();
+    await run(releaseStatement(failKey));
     return c.json({ id: body.id, confirmed: true });
   });
 

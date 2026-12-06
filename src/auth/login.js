@@ -83,14 +83,24 @@ export function register(app, deps) {
     const results = await db.batch([
       // 裝置放第一個：它的 changes 用來確認真的建立了。成員在驗完密碼之後才被停用的話，這裡建不出來。
       ...issueDeviceStatements(device, { participantId: row.participant_id, ip, via: 'password' }),
-      ...throttle.successStatements({ username, ip }),
+      // 後面每一個敘述都以「裝置建立了」為條件：裝置沒建出來就是登入失敗，節流的計數不能歸零，雜湊也不換。
+      ...throttle.successStatements({ username, ip, deviceId: device.deviceId }),
       // 條件裡帶舊的雜湊：同時有人改了密碼的話，不要用這次算的蓋掉它。
       ...(rehashed
-        ? [{ sql: 'UPDATE credentials SET pwd_hash = ?, updated_at = ? WHERE participant_id = ? AND pwd_hash = ?', params: [rehashed, t, row.participant_id, row.pwd_hash] }]
+        ? [
+            {
+              sql: 'UPDATE credentials SET pwd_hash = ?, updated_at = ? WHERE participant_id = ? AND pwd_hash = ? AND EXISTS (SELECT 1 FROM devices WHERE id = ?)',
+              params: [rehashed, t, row.participant_id, row.pwd_hash, device.deviceId],
+            },
+          ]
         : []),
       auditStatement('login.ok', { at: t, actorId: row.participant_id, target: username, ip, result: 'ok', detail: `device ${device.deviceId}`, ifDevice: device.deviceId }),
     ]);
-    if (results[0].changes !== 1) return invalid(c);
+    if (results[0].changes !== 1) {
+      // 和第 3 步的「帳號被停用」是同一件事，只是發生在驗完密碼之後：一樣留一筆失敗的紀錄。
+      await db.run(...statementArgs(auditStatement('login.fail', { at: t, target: username, ip, result: 'fail', detail: 'account_disabled' })));
+      return invalid(c);
+    }
 
     return c.json(
       loginResponse(device, { id: row.participant_id, name: row.name, isAdmin: row.is_admin === 1, mustChangeCredentials: username === RESERVED_USERNAME }),

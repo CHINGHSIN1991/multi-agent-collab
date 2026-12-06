@@ -85,7 +85,7 @@ curl -X POST localhost:3000/api/auth/password \
 |---|---|
 | 成功 | 200 `{ token, expiresAt, absoluteExpiresAt, member: { id, name, isAdmin }, mustChangeCredentials }` |
 | 少了欄位、型別不對、不是 JSON | 400。不算一次登入嘗試 |
-| 密碼錯、帳號不存在、帳號被停用 | 401 `INVALID_CREDENTIALS`，訊息固定是 `Incorrect username or password` |
+| 密碼錯、帳號不存在、帳號被停用 | 401 `INVALID_CREDENTIALS`，訊息固定是 `Incorrect username or password`。帳號在驗完密碼之後才被停用也一樣：照失敗算，節流的計數不歸零，寫一筆 `login.fail` |
 | 這組帳號＋IP 還在等待，或這個 IP 超過上限 | 429 `TOO_MANY_ATTEMPTS`，帶 `Retry-After` |
 | 等著算雜湊的請求太多 | 503 `BUSY`，帶 `Retry-After: 5` |
 

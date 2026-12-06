@@ -71,6 +71,15 @@ export function register(app, deps) {
           sql: 'UPDATE devices SET revoked_at = ? WHERE participant_id = ? AND id <> ? AND revoked_at IS NULL',
           params: [t, me.id, me.deviceId],
         },
+        // 登出裝置時，連同這位成員已確認、還沒被領走的配對一起作廢（理由見 devices.js 的 revoke）。
+        // 還在用初始帳號的登入目前確認不了配對（被「先改初始帳密」擋著），所以這裡現在刪不到東西；
+        // 留著是為了讓「登出裝置」在每一個地方都帶著同一個效果，不依賴那個前提一直成立。
+        {
+          sql: `DELETE FROM pair_codes
+                 WHERE participant_id = ? AND used_at IS NULL
+                   AND EXISTS (SELECT 1 FROM credentials WHERE participant_id = ? AND username = ? AND pwd_hash = ?)`,
+          params: [me.id, me.id, username, pwdHash],
+        },
         auditStatement('password.change', { at: t, actorId: me.id, target: username, ip: clientIp(c), result: 'ok', detail: 'initial credentials replaced' }),
       ]);
     } catch (err) {

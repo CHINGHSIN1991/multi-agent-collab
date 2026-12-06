@@ -28,14 +28,28 @@ const SECRET = /^[A-Za-z0-9_-]{43}$/;
 const INVITE_ID = /^inv_[A-Za-z0-9_-]{22}$/;
 const PROJECT_ID = /^[A-Za-z0-9_-]{1,64}$/;
 // 控制字元，以及會改變文字方向或看不見的格式字元（名稱會顯示在別人的畫面上）。
-const UNSAFE_TEXT = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u;
+// 格式字元（Cf）裡只放行兩個連接字元：ZWNJ（U+200C）與 ZWJ（U+200D）。波斯文、印度各種文字的正常拼寫要用到它們，
+// 很多表情符號（家庭、職業）也是用 ZWJ 把幾個符號接起來的。
+const UNSAFE_TEXT = /[\p{Cc}[\p{Cf}--[\u200C\u200D]]\p{Zl}\p{Zp}]/v;
+// 連接字元本身看不見，放在拉丁字母或漢字之間可以做出「看起來一樣、其實不同」的名稱（Alice 與 Al<ZWJ>ice）。
+// 所以只收它真的有作用的位置：接在文字或表情符號後面、不在結尾，而且前一個字不是下列這些用不到連接字元的文字。
+const JOINER_MISUSE = new RegExp(
+  [
+    '(?<![\\p{L}\\p{M}\\p{Extended_Pictographic}\\p{Emoji_Modifier}\\uFE0F])[\\u200C\\u200D]',
+    '(?<=[\\p{Script=Latin}\\p{Script=Greek}\\p{Script=Cyrillic}\\p{Script=Han}\\p{Script=Hiragana}\\p{Script=Katakana}\\p{Script=Hangul}])[\\u200C\\u200D]',
+    '[\\u200C\\u200D]$',
+  ].join('|'),
+  'u',
+);
 
 /** 顯示名稱：去掉頭尾空白、NFC 正規化，1 到 max 個字，不含控制字元。不合規則回 null。 */
 export function normalizeDisplayText(value, { min, max }) {
-  if (typeof value !== 'string' || value.length > max * 4) return null;
+  // 落單的代理字元（不成對的 UTF-16 半個字）不是合法的文字：資料庫會把它存成 U+FFFD，
+  // 存進去的就和收到的不一樣，兩個不同的輸入也會變成同一個名稱。
+  if (typeof value !== 'string' || value.length > max * 4 || !value.isWellFormed()) return null;
   const text = value.normalize('NFC').trim();
   const length = [...text].length;
-  if (length < min || length > max || UNSAFE_TEXT.test(text)) return null;
+  if (length < min || length > max || UNSAFE_TEXT.test(text) || JOINER_MISUSE.test(text)) return null;
   return text;
 }
 
@@ -77,20 +91,30 @@ export function register(app, deps) {
     const projectsJson = JSON.stringify(projects);
     const known = await db.get('SELECT count(*) AS n FROM projects WHERE id IN (SELECT value FROM json_each(?))', [projectsJson]);
     if (known.n !== projects.length) throw new ApiError(400, 'UNKNOWN_PROJECT', 'One of the projects does not exist');
-    // 名稱已經有人用了：現在就說，不要等對方打開連結才失敗。（之後才被別人用掉的情況，用邀請時還會再檢查一次。）
-    if (await db.get('SELECT 1 AS found FROM participants WHERE name = ?', [name])) throw new ApiError(409, 'NAME_TAKEN', 'This name is already in use');
 
     const t = now();
     const id = randId('inv');
     const code = newSecret();
     const expiresAt = t + ttlMs;
-    await db.batch([
+    // 名稱已經有人用了，或另一條還有效的邀請已經預帶了同一個名稱：現在就說，不要等對方打開連結才失敗。
+    // 成員的名稱不分大小寫且不能重複，所以兩條同名的邀請只有先用的那一條會成功，另一條永遠用不了。
+    // 檢查寫在 INSERT 的條件裡：先查再寫的話，同時送來的兩個請求都會查到「沒有人用」。
+    // （邀請發出之後名稱才被別的途徑用掉的情況，用邀請時還會再檢查一次。）
+    const [created] = await db.batch([
       {
-        sql: 'INSERT INTO invites (id, token_hash, name, role, projects, created_by, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
-        params: [id, await hashToken(code), name, role, projectsJson, me.id, t, expiresAt],
+        sql: `INSERT INTO invites (id, token_hash, name, role, projects, created_by, created_at, expires_at)
+              SELECT ?, ?, ?, ?, ?, ?, ?, ?
+               WHERE NOT EXISTS (SELECT 1 FROM participants WHERE name = ? COLLATE NOCASE)
+                 AND NOT EXISTS (SELECT 1 FROM invites WHERE name = ? COLLATE NOCASE AND used_at IS NULL AND revoked_at IS NULL AND participant_id IS NULL AND expires_at > ?)`,
+        params: [id, await hashToken(code), name, role, projectsJson, me.id, t, expiresAt, name, name, t],
       },
-      auditStatement('invite.create', { at: t, actorId: me.id, target: id, ip: clientIp(c), result: 'ok' }),
+      {
+        sql: `INSERT INTO audit_log (at, event, actor_id, target, ip, result, detail)
+              SELECT ?, 'invite.create', ?, id, ?, 'ok', '' FROM invites WHERE id = ?`,
+        params: [t, me.id, clientIp(c), id],
+      },
     ]);
+    if (created.changes !== 1) throw new ApiError(409, 'NAME_TAKEN', 'This name is already in use by a member or a pending invite');
     c.header('Cache-Control', 'no-store');
     // code 是邀請碼的原文，只出現在這個回應裡。path 把它放在 # 後面：瀏覽器不會把那一段送給伺服器，不會留在存取日誌裡。
     return c.json({ id, code, path: `/invite#code=${code}`, name, role, projects, expiresAt }, 201);
@@ -122,17 +146,23 @@ export function register(app, deps) {
   // 換一組新的邀請碼，舊的立刻失效。過期的邀請也可以重新產生（等於延長）；已用過或已取消的不行。
   app.post('/api/invites/:id/regenerate', async (c) => {
     const me = requireAdmin(c);
-    const body = await readJson(c);
+    // 唯一的欄位 expiresIn 可以不填，所以完全不帶本文也可以（和取消一樣）。
+    const body = await readJson(c, { allowEmpty: true });
     const ttlMs = parseTtl(body.expiresIn);
     const id = c.req.param('id');
     const t = now();
     const code = newSecret();
     const expiresAt = t + ttlMs;
+    // 最後一個條件：過期的邀請重新產生等於讓它復活。它過期的期間如果已經有另一條同名的邀請發出去了，
+    // 復活之後就是兩條同名的有效邀請（見建立邀請的說明），所以不讓它復活。
     const [updated] = INVITE_ID.test(id)
       ? await db.batch([
           {
-            sql: 'UPDATE invites SET token_hash = ?, expires_at = ? WHERE id = ? AND used_at IS NULL AND revoked_at IS NULL AND participant_id IS NULL',
-            params: [await hashToken(code), expiresAt, id],
+            sql: `UPDATE invites SET token_hash = ?, expires_at = ?
+                   WHERE id = ? AND used_at IS NULL AND revoked_at IS NULL AND participant_id IS NULL
+                     AND NOT EXISTS (SELECT 1 FROM invites o WHERE o.id <> invites.id AND o.name = invites.name COLLATE NOCASE
+                                        AND o.used_at IS NULL AND o.revoked_at IS NULL AND o.participant_id IS NULL AND o.expires_at > ?)`,
+            params: [await hashToken(code), expiresAt, id, t],
           },
           {
             sql: `INSERT INTO audit_log (at, event, actor_id, target, ip, result, detail)
@@ -141,7 +171,12 @@ export function register(app, deps) {
           },
         ])
       : [{ changes: 0 }];
-    if (updated.changes !== 1) throw new ApiError(404, 'NOT_FOUND', 'No such pending invite');
+    if (updated.changes !== 1) {
+      // 邀請本身還在、只是被同名的另一條擋住：說清楚，管理員才知道要取消哪一條。
+      const blocked = INVITE_ID.test(id) && (await db.get('SELECT 1 AS found FROM invites WHERE id = ? AND used_at IS NULL AND revoked_at IS NULL AND participant_id IS NULL', [id]));
+      if (blocked) throw new ApiError(409, 'NAME_TAKEN', 'Another pending invite already uses this name');
+      throw new ApiError(404, 'NOT_FOUND', 'No such pending invite');
+    }
     c.header('Cache-Control', 'no-store');
     return c.json({ id, code, path: `/invite#code=${code}`, expiresAt });
   });

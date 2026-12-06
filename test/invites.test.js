@@ -115,6 +115,11 @@ test('建立邀請：只有管理員可以；欄位不合規則回 400，名稱�
     [{ name: 'Bob\u0000' }, 'INVALID_NAME'],
     [{ name: 'Bob\nAdmin' }, 'INVALID_NAME'],
     [{ name: 'Bob‮gnp.exe' }, 'INVALID_NAME'],
+    [{ name: 'Bob\ud800' }, 'INVALID_NAME'], // 落單的代理字元
+    [{ name: 'Bo\u200Db' }, 'INVALID_NAME'], // 拉丁字母之間的連接字元：看不見，只能用來做出長得一樣的名稱
+    [{ name: 'Bob\u200B' }, 'INVALID_NAME'],
+    [{ name: '\u200DBob' }, 'INVALID_NAME'],
+    [{ name: '\u0645\u06CC\u200C' }, 'INVALID_NAME'], // 連接字元在結尾
     [{ name: ['Bob'] }, 'INVALID_NAME'],
     [{ name: 'Bob', role: 'x'.repeat(61) }, 'INVALID_ROLE'],
     [{ name: 'Bob', role: 7 }, 'INVALID_ROLE'],
@@ -143,6 +148,38 @@ test('建立邀請：只有管理員可以；欄位不合規則回 400，名稱�
   const ok = await post({ name: '  Bob  ', role: ' QA ', projects: ['proj_1'], expiresIn: '7d' });
   assert.equal(ok.status, 201);
   assert.deepEqual({ name: ok.body.name, role: ok.body.role, projects: ok.body.projects, expiresAt: ok.body.expiresAt }, { name: 'Bob', role: 'QA', projects: ['proj_1'], expiresAt: T0 + 7 * DAY });
+  // 正常拼寫會用到連接字元的文字與表情符號收得進去：波斯文的 ZWNJ、用 ZWJ 接起來的表情符號。
+  for (const name of ['\u0645\u06CC\u200C\u062E\u0648\u0627\u0647\u0645', 'Dev \u{1F469}\u200D\u{1F4BB}', '\u0915\u094D\u200D\u0937']) {
+    const res = await post({ name });
+    assert.equal(res.status, 201, name);
+    assert.equal(res.body.name, name);
+  }
+});
+
+test('同一個名稱同時只能有一條有效的邀請；同時建立也只有一條成功', async () => {
+  const { call, invite, accept, admin, clock, db } = await setup();
+  const post = (body) => call('POST', '/api/invites', { token: admin.token, body });
+  const first = await invite({ name: 'Alex', expiresIn: '15m' });
+  const second = await post({ name: 'alex' });
+  assert.equal(second.status, 409);
+  assert.equal(second.body.error.code, 'NAME_TAKEN');
+
+  // 同時送出 10 個：檢查寫在 INSERT 的條件裡，不是先查再寫。
+  const burst = await Promise.all(Array.from({ length: 10 }, () => post({ name: 'Casey' })));
+  assert.deepEqual(burst.map((r) => r.status).sort(), [201, ...Array(9).fill(409)]);
+  assert.equal((await db.get("SELECT count(*) AS n FROM audit_log WHERE event = 'invite.create'")).n, 2, '沒建立的不留紀錄');
+
+  // 過期、取消之後，名稱可以再用來發新的邀請。
+  clock.t = T0 + 16 * 60_000;
+  const replacement = await post({ name: 'Alex' });
+  assert.equal(replacement.status, 201);
+  // 過期的那一條不能再重新產生：它復活就會有兩條同名的有效邀請。取消新的那一條之後才可以。
+  const blocked = await call('POST', `/api/invites/${first.id}/regenerate`, { token: admin.token, body: {} });
+  assert.equal(blocked.status, 409);
+  assert.equal(blocked.body.error.code, 'NAME_TAKEN');
+  assert.equal((await accept(first.code)).status, 403);
+  assert.equal((await call('POST', `/api/invites/${replacement.body.id}/cancel`, { token: admin.token })).status, 200);
+  assert.equal((await call('POST', `/api/invites/${first.id}/regenerate`, { token: admin.token, body: {} })).status, 200);
 });
 
 test('有效時間只有 15 分鐘、1 小時、24 小時、7 天四種；到期的那一毫秒就失效', async () => {
@@ -217,7 +254,12 @@ test('重新產生：舊的邀請碼立刻失效，新的可以用；過期的�
   const regenerate = (id, body = {}, token = admin.token) => call('POST', `/api/invites/${id}/regenerate`, { token, body });
 
   assert.equal((await regenerate(created.id, {}, alice.token)).status, 403);
-  clock.t = T0 + 20 * 60_000; // 已經過期
+  // 唯一的欄位可以不填，所以完全不帶本文也可以，有效時間是預設的 24 小時。不是 JSON 的本文還是 400。
+  const bare = await call('POST', `/api/invites/${created.id}/regenerate`, { token: admin.token });
+  assert.equal(bare.status, 200);
+  assert.equal(bare.body.expiresAt, T0 + DAY);
+  assert.equal((await call('POST', `/api/invites/${created.id}/regenerate`, { token: admin.token, body: [] })).status, 400);
+  clock.t = T0 + 2 * DAY; // 已經過期
   assert.deepEqual((await peek(created.code)).body, { valid: false });
   const renewed = await regenerate(created.id, { expiresIn: '1h' });
   assert.equal(renewed.status, 200);
@@ -238,7 +280,7 @@ test('重新產生：舊的邀請碼立刻失效，新的可以用；過期的�
     assert.equal(res.body.error.code, 'NOT_FOUND');
   }
   assert.equal((await regenerate(created.id, { expiresIn: 'forever' })).status, 400);
-  assert.deepEqual((await db.all("SELECT event FROM audit_log WHERE event LIKE 'invite.%' ORDER BY id")).map((r) => r.event), ['invite.create', 'invite.regenerate', 'invite.use']);
+  assert.deepEqual((await db.all("SELECT event FROM audit_log WHERE event LIKE 'invite.%' ORDER BY id")).map((r) => r.event), ['invite.create', 'invite.regenerate', 'invite.regenerate', 'invite.use']);
 });
 
 test('取消：邀請立刻失效；已用過、已取消、不存在的回 404', async () => {

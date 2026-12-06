@@ -50,7 +50,7 @@ Hono app（大小上限 → 認證 → 限流 → 路由）      ← src/app.js
 | [node-server.js](../node-server.js) | Node 專用的組裝與啟動。`start(config, { db })` 建立 app、掛靜態檔、設定逾時並開埠，回傳 Node 的 HTTP 伺服器物件。`main()` 讀設定、開啟並升級資料庫、做新站的準備，再呼叫 `start()`；設定不合法、資料庫有問題或開埠失敗就印出一行原因並以代碼 1 結束。用戶端 IP 的取得（`socketAddress`）也在這裡收到 SIGINT、SIGTERM 時先停止收請求，再關資料庫。重複 `Host` 標頭的檢查、靜態檔與單頁應用回退（`mountStatic`、`isSpaPath`）也在這裡 |
 | [src/app.js](../src/app.js) | `createApp(deps)`：建立 Hono 實例，依固定順序掛中介層與路由。各功能模組都匯出 `register(app, deps)`，在這裡依序掛上 |
 | [src/errors.js](../src/errors.js) | `ApiError(status, code, message, extra)` 與統一的錯誤格式。`onError` 把 `ApiError` 轉成對應的狀態碼，其他例外一律回固定的 500，細節只寫進日誌。`notFound` 把 Hono 預設的純文字 404 換成 JSON |
-| [src/http.js](../src/http.js) | `readJson(c)`：包住 `c.req.json()`，解析失敗或本文不是 JSON 物件時回 400 `INVALID_JSON`。所有 handler 都用它讀本文，不直接呼叫 `c.req.json()` |
+| [src/http.js](../src/http.js) | `readJson(c)`：包住 `c.req.json()`，解析失敗或本文不是 JSON 物件時回 400 `INVALID_JSON`。所有 handler 都用它讀本文，不直接呼叫 `c.req.json()`。`allowEmpty` 讓「所有欄位都可以不填」的路由接受完全沒有本文的請求 |
 | [src/auth/tokens.js](../src/auth/tokens.js) | `newToken(prefix)`、`hashToken(token)`、`randId(prefix)`、`newSecret()`、`newPairCode()`。只用 Web Crypto |
 | [src/auth/authenticate.js](../src/auth/authenticate.js) | 認證中介層（含裝置登入的兩個期限），以及 `requireMember`、`requireHuman`、`requireAdmin` |
 | [src/auth/open-routes.js](../src/auth/open-routes.js) | 不需要登入的路由清單。要公開一條路由只能改這裡 |

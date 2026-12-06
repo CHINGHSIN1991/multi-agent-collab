@@ -105,7 +105,15 @@ export function loadConfig(env = process.env) {
     throw new ConfigError('HEADERS_TIMEOUT_MS must not be greater than REQUEST_TIMEOUT_MS');
   }
   if (config.humanTokenTtlHours > config.humanTokenMaxDays * 24) {
-    throw new ConfigError('HUMAN_TOKEN_TTL_HOURS must not be longer than HUMAN_TOKEN_MAX_DAYS');
+    // 訊息裡直接說要改成多少：只設了 HUMAN_TOKEN_TTL_HOURS 的舊設定會在這裡第一次被擋下來，
+    // 而 HUMAN_TOKEN_MAX_DAYS 是他們沒看過的變數。不自動把其中一個調到合法：兩個期限都是安全設定，
+    // 要由管理的人決定是把絕對期限放寬，還是把閒置期限縮短。
+    const days = Math.ceil(config.humanTokenTtlHours / 24);
+    throw new ConfigError(
+      `HUMAN_TOKEN_TTL_HOURS (${config.humanTokenTtlHours}, the idle limit) must not be longer than HUMAN_TOKEN_MAX_DAYS (${config.humanTokenMaxDays} days, the absolute limit). ` +
+        `Set HUMAN_TOKEN_MAX_DAYS to ${days} or more` +
+        `, or lower HUMAN_TOKEN_TTL_HOURS to ${config.humanTokenMaxDays * 24} or less`,
+    );
   }
   if (config.maxJsonBodyBytes > config.maxBodyBytes) {
     throw new ConfigError('MAX_JSON_BODY_KB must not be greater than MAX_BODY_MB');

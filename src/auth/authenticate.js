@@ -51,6 +51,11 @@ async function findByDeviceToken(db, hash, now, lifetime) {
   if (!row || row.kind !== 'human' || row.status !== 'active') return null;
   // 閒置期限：expires_at 是它的終點，使用中會往後延（touchDevice）。
   if (row.revoked_at !== null || row.expires_at <= now) return null;
+  // 同一個期限再用現在的設定算一次。expires_at 是寫入當時的設定算的：出事之後把 HUMAN_TOKEN_TTL_HOURS 調短，
+  // 已經閒置很久的裝置存著的終點還在很久以後，只看它的話，調短對這些裝置沒有作用。
+  // last_used_at 最多晚 DEVICE_TOUCH_INTERVAL_MS 才寫，所以這裡最多早一分鐘判定閒置，和最短一小時的期限比可以忽略。
+  // last_used_at 是 0 代表建立之後還沒有記錄過使用，從建立時間起算。
+  if (Math.max(row.last_used_at, row.created_at) + lifetime.idleMs <= now) return null;
   // 絕對期限：直接從 created_at 算，不靠 expires_at。就算 expires_at 被延過頭，這一條照樣擋得住。
   if (row.created_at + lifetime.maxAgeMs <= now) return null;
   await touchDevice(db, row, now, lifetime);

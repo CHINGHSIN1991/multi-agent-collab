@@ -234,7 +234,7 @@ test('改掉初始帳密：要現在的密碼、新帳號不能是 admin、新�
 
 test('POST /api/me/credentials：一般成員回 409，AI 回 403，沒登入回 401；新帳號被別人用了回 409', async () => {
   const { login, call, db, passwords } = await freshSite({ ADMIN_PASSWORD: PASSWORD });
-  const human = await seedHuman(db, { name: 'Bob', expiresAt: T0 + 3_600_000 });
+  const human = await seedHuman(db, { name: 'Bob', at: T0 });
   await db.run('INSERT INTO credentials (participant_id, username, pwd_hash, updated_at) VALUES (?, ?, ?, ?)', [human.id, 'bob.b', await passwords.hasher.hash(PASSWORD), T0]);
   const ai = await seedAi(db, { ownerId: human.id });
   const body = { currentPassword: PASSWORD, username: 'someone.new', password: NEW_PASSWORD };

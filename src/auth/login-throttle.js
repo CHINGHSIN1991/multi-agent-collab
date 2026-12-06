@@ -127,11 +127,17 @@ export function createLoginThrottle({ db, ipLimit, settings = LOGIN_THROTTLE }) 
 
     /**
      * 登入成功時要一起執行的敘述（放進 db.batch()）：清掉這組帳號＋IP 的計數，並把 IP 計數裡這次佔用的還回去。
+     *
+     * 都以「這台裝置真的建立了」為條件：密碼對了不等於登入成功，成員可能在驗完密碼之後、寫入之前被停用。
+     * 那時候裝置建不出來，回應是 401，這次嘗試就該照失敗算，計數不能歸零。
+     *
+     * @param {object} success
+     * @param {string} success.deviceId 同一個交易裡、排在這些敘述前面建立的裝置
      */
-    successStatements({ username, ip }) {
+    successStatements({ username, ip, deviceId }) {
       return [
-        { sql: 'DELETE FROM login_fails WHERE key = ?', params: [accountKey(username, ip)] },
-        releaseStatement(ipKey(ip)),
+        { sql: 'DELETE FROM login_fails WHERE key = ? AND EXISTS (SELECT 1 FROM devices WHERE id = ?)', params: [accountKey(username, ip), deviceId] },
+        { sql: 'UPDATE login_fails SET count = max(count - 1, 0) WHERE key = ? AND EXISTS (SELECT 1 FROM devices WHERE id = ?)', params: [ipKey(ip), deviceId] },
       ];
     },
 

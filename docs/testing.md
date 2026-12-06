@@ -1,6 +1,6 @@
 # 測試
 
-目前 232 個測試，其中包含 [plan/day-02-http-skeleton.md](../plan/day-02-http-skeleton.md) 列的 10 條、[plan/day-03-database.md](../plan/day-03-database.md) 列的 5 條、[plan/day-04-tokens-authn.md](../plan/day-04-tokens-authn.md) 列的 9 條、[plan/day-05-password-first-run.md](../plan/day-05-password-first-run.md) 列的 9 條與 [plan/day-06-devices-invites-pairing.md](../plan/day-06-devices-invites-pairing.md) 列的 9 條濫用情境。最早的 98 個在 Node 22.23.4 與 24.11.1 上跑過（macOS）；認證、登入、裝置與邀請配對這幾批新增的只在 24.11.1 上跑過。
+目前 235 個測試，其中包含 [plan/day-02-http-skeleton.md](../plan/day-02-http-skeleton.md) 列的 10 條、[plan/day-03-database.md](../plan/day-03-database.md) 列的 5 條、[plan/day-04-tokens-authn.md](../plan/day-04-tokens-authn.md) 列的 9 條、[plan/day-05-password-first-run.md](../plan/day-05-password-first-run.md) 列的 9 條與 [plan/day-06-devices-invites-pairing.md](../plan/day-06-devices-invites-pairing.md) 列的 9 條濫用情境。最早的 98 個在 Node 22.23.4 與 24.11.1 上跑過（macOS）；認證、登入、裝置與邀請配對這幾批新增的只在 24.11.1 上跑過。
 
 ```sh
 npm test          # node --test "test/**/*.test.js"，約 8 秒

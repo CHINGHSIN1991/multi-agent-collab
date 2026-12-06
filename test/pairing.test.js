@@ -197,7 +197,12 @@ test('一筆配對只能被確認一次：第二個人看不到它，也綁不�
 
   assert.equal((await confirm(bob.token, { code: started.body.code })).status, 404);
   assert.equal((await confirm(bob.token, { code: started.body.code, id: shownToBob.body.id })).status, 404);
-  assert.equal((await confirm(alice.token, { code: started.body.code, id: shownToBob.body.id })).status, 404, '重複確認');
+  // Alice 自己再送一次（連按兩下、逾時後重送）：結果和第一次相同，不是錯誤，也不多寫一筆紀錄。
+  const again = await confirm(alice.token, { code: started.body.code, id: shownToBob.body.id });
+  assert.equal(again.status, 200);
+  assert.deepEqual(again.body, { id: shownToBob.body.id, confirmed: true });
+  assert.equal((await db.get("SELECT count(*) AS n FROM audit_log WHERE event = 'pair.fail' AND actor_id = ?", [alice.id])).n, 0);
+  assert.equal((await db.get('SELECT count FROM login_fails WHERE key = ?', [`pair:${alice.id}`])).count, 0, '重送不佔用失敗額度');
   assert.equal((await claim(started.body.pairId)).body.member.id, alice.id);
   assert.equal((await db.get("SELECT count(*) AS n FROM audit_log WHERE event = 'pair.confirm'")).n, 1);
 });
@@ -245,6 +250,10 @@ test('同時存在的配對有上限：每個 IP 3 筆，全站另有上限；�
   assert.deepEqual(fourth.body, { error: { code: 'TOO_MANY_PAIRINGS', message: 'Too many pairings in progress, try again later' } });
   assert.equal(fourth.headers.get('retry-after'), '290', '最早的一筆還有 290 秒過期');
   assert.equal((await start('10.0.5.2')).status, 201, '別的 IP 不受影響');
+  // Retry-After 看的是自己 IP 的配對：別的 IP 有一筆更早過期的，對這個 IP 沒有幫助。
+  await db.run('UPDATE pair_codes SET expires_at = ? WHERE ip = ?', [clock.t + 2000, '10.0.5.2']);
+  assert.equal((await start('10.0.5.1')).headers.get('retry-after'), '290');
+  await db.run('UPDATE pair_codes SET expires_at = ? WHERE ip = ?', [T0 + 10_000 + PAIRING.ttlMs, '10.0.5.2']);
 
   // 領走一筆 → 那個 IP 又可以發起一筆。
   await confirmBoth(alice.token, mine[0].code);

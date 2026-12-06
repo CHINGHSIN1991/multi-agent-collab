@@ -6,10 +6,15 @@ import { ApiError } from './errors.js';
  *
  * 本文必須是 JSON 物件。null、陣列、字串、數字都拒絕，
  * handler 才能放心寫 body.xxx 而不會因為 body 是 null 而丟例外。
+ *
+ * @param {object} [options]
+ * @param {boolean} [options.allowEmpty] 完全沒有本文時當成 {}。只給「所有欄位都可以不填」的路由用。
  */
-export async function readJson(c) {
+export async function readJson(c, { allowEmpty = false } = {}) {
   let body;
   try {
+    // Hono 會記住讀過的本文，所以先讀文字再解析 JSON 不會讀兩次。
+    if (allowEmpty && (await c.req.text()) === '') return {};
     body = await c.req.json();
   } catch {
     throw new ApiError(400, 'INVALID_JSON', 'Request body is not valid JSON');

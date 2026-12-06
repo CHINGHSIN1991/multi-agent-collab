@@ -31,14 +31,28 @@ export function deviceNoticeStatement(kind, { deviceId, at, detail = {} }) {
 export function register(app, deps) {
   const { db, now = Date.now } = deps;
 
+  // 「這台裝置登入了」的通知，那台裝置自己不能標為已讀，也不算進它自己的未讀數。
+  // 通知是要給帳號的主人看的。用偷來的密碼或騙來的配對登入的人，如果能用剛拿到的那組登入把通知標掉，
+  // 主人下次打開只會看到「0 則未讀」，唯一給本人的警報就沒了。所以這一筆要由另一台裝置來標。
+  // 對本人來說，「我剛剛在這台登入了」本來就不是需要處理的消息，所以在這台上不算未讀；在他的其他裝置上照常是未讀。
+  // 下面兩個查詢最後的條件就是這件事，各寫一次（SQL 不用字串拼接）。
+
   // 最新的在前面。只回自己的：查詢條件是 c.get('me').id，沒有任何參數可以指定別人。
   app.get('/api/me/notices', async (c) => {
     const me = requireHuman(c);
     const rows = await db.all('SELECT id, at, kind, detail, read_at FROM account_notices WHERE participant_id = ? ORDER BY id DESC LIMIT ?', [me.id, NOTICE_PAGE]);
-    const unread = await db.get('SELECT count(*) AS n FROM account_notices WHERE participant_id = ? AND read_at IS NULL', [me.id]);
+    const unread = await db.get(
+      `SELECT count(*) AS n FROM account_notices
+        WHERE participant_id = ? AND read_at IS NULL AND NOT (kind = 'device.new' AND json_extract(detail, '$.deviceId') IS ?)`,
+      [me.id, me.deviceId],
+    );
     return c.json({
       unread: unread.n,
-      notices: rows.map((r) => ({ id: r.id, at: r.at, kind: r.kind, detail: JSON.parse(r.detail), read: r.read_at !== null })),
+      notices: rows.map((r) => {
+        const detail = JSON.parse(r.detail);
+        // thisDevice：這一筆講的就是現在這台裝置。這台不能把它標為已讀。
+        return { id: r.id, at: r.at, kind: r.kind, detail, read: r.read_at !== null, thisDevice: r.kind === 'device.new' && detail.deviceId === me.deviceId };
+      }),
     });
   });
 
@@ -47,7 +61,11 @@ export function register(app, deps) {
     const me = requireHuman(c);
     const { upTo } = await readJson(c);
     if (!Number.isSafeInteger(upTo) || upTo < 1) throw new ApiError(400, 'BAD_REQUEST', 'upTo must be a notice id');
-    const result = await db.run('UPDATE account_notices SET read_at = ? WHERE participant_id = ? AND read_at IS NULL AND id <= ?', [now(), me.id, upTo]);
+    const result = await db.run(
+      `UPDATE account_notices SET read_at = ?
+        WHERE participant_id = ? AND read_at IS NULL AND id <= ? AND NOT (kind = 'device.new' AND json_extract(detail, '$.deviceId') IS ?)`,
+      [now(), me.id, upTo, me.deviceId],
+    );
     return c.json({ ok: true, marked: result.changes });
   });
 }

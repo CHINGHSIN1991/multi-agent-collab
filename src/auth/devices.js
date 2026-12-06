@@ -130,18 +130,29 @@ const DEVICE_ID = /^dev_[A-Za-z0-9_-]{22}$/;
 
 export function register(app, deps) {
   const { db, config, clientIp, now = Date.now } = deps;
-  const { maxAgeMs } = deviceLifetime(config);
+  const { idleMs, maxAgeMs } = deviceLifetime(config);
 
   // 登出一台裝置。條件裡有 participant_id：別人的裝置和不存在的裝置一樣改不到任何一列。
   // 稽核紀錄和登出在同一個交易裡，而且排在前面，條件和登出的 UPDATE 相同（這一台是我的、還沒登出）：
   // 排在後面的話，條件只能寫「這一台已經登出了」，重複送來的請求也會符合，就多寫一筆。
+  //
+  // 登出的同時，把這位成員「已確認、還沒被領走」的配對全部作廢。登出常常是「我剛剛好像確認了不該確認的東西」
+  // 或「這組登入被偷了」的反應；不作廢的話，對方在配對到期之前（5 分鐘）仍然領得到一組新的登入，登出就白做了。
+  // 作廢的是這位成員的全部，不只是被登出的那一台確認的：使用者不一定記得是用哪一台確認的。
+  // 代價是正在進行的正常配對也要重來一次。
   async function revoke(c, me, deviceId, detail) {
     const t = now();
-    const [, revoked] = await db.batch([
+    const [, , revoked] = await db.batch([
       {
         sql: `INSERT INTO audit_log (at, event, actor_id, target, ip, result, detail)
               SELECT ?, 'device.logout', ?, id, ?, 'ok', ? FROM devices WHERE id = ? AND participant_id = ? AND revoked_at IS NULL`,
         params: [t, me.id, clientIp(c), detail, deviceId, me.id],
+      },
+      {
+        sql: `DELETE FROM pair_codes
+               WHERE participant_id = ? AND used_at IS NULL
+                 AND EXISTS (SELECT 1 FROM devices WHERE id = ? AND participant_id = ? AND revoked_at IS NULL)`,
+        params: [me.id, deviceId, me.id],
       },
       { sql: 'UPDATE devices SET revoked_at = ? WHERE id = ? AND participant_id = ? AND revoked_at IS NULL', params: [t, deviceId, me.id] },
     ]);
@@ -154,9 +165,9 @@ export function register(app, deps) {
     const t = now();
     const rows = await db.all(
       `SELECT id, label, created_at, last_used_at, expires_at FROM devices
-        WHERE participant_id = ? AND revoked_at IS NULL AND expires_at > ? AND created_at > ?
+        WHERE participant_id = ? AND revoked_at IS NULL AND expires_at > ? AND max(last_used_at, created_at) > ? AND created_at > ?
         ORDER BY created_at DESC, id`,
-      [me.id, t, t - maxAgeMs],
+      [me.id, t, t - idleMs, t - maxAgeMs],
     );
     return c.json({
       devices: rows.map((r) => ({
@@ -164,7 +175,8 @@ export function register(app, deps) {
         label: r.label,
         createdAt: r.created_at,
         lastUsedAt: r.last_used_at,
-        expiresAt: Math.min(r.expires_at, r.created_at + maxAgeMs),
+        // 和認證時的判斷一致：存下來的 expires_at、用現在的設定算的閒置期限、絕對期限，三個取最早的。
+        expiresAt: Math.min(r.expires_at, Math.max(r.last_used_at, r.created_at) + idleMs, r.created_at + maxAgeMs),
         absoluteExpiresAt: r.created_at + maxAgeMs,
         current: r.id === me.deviceId,
       })),
