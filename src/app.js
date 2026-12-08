@@ -1,13 +1,18 @@
 import { Hono } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
 import { authenticate } from './auth/authenticate.js';
-import { mustChangeGate, register as registerCredentials } from './auth/credentials.js';
+import { register as registerAudit } from './audit.js';
+import { register as registerCredentials, sessionGate } from './auth/credentials.js';
 import { deviceLifetime, register as registerDevices } from './auth/devices.js';
 import { register as registerFirstRun } from './auth/first-run.js';
 import { register as registerInvites } from './auth/invites.js';
 import { register as registerLogin } from './auth/login.js';
 import { OPEN_ROUTES } from './auth/open-routes.js';
 import { register as registerPairing } from './auth/pairing.js';
+import { register as registerPasswordChange } from './auth/password-change.js';
+import { register as registerReauth } from './auth/reauth.js';
+import { register as registerRescue } from './auth/rescue.js';
+import { register as registerTotp } from './auth/totp.js';
 import { errorResponse, registerErrorHandlers } from './errors.js';
 import { register as registerMe } from './me.js';
 import { register as registerNotices } from './notices.js';
@@ -75,8 +80,9 @@ export function createApp(deps) {
   // 4. 限流 —— 在認證之後，才有成員 ID 可以計數。
   //    （登入等未認證端點的限流以 IP 計數，Day 5、Day 8 處理。）
   app.use('/api/*', memberRateLimit(memberLimiter));
-  // 5. 還在用初始帳號 admin 的人，改掉帳號密碼之前只能呼叫少數幾條路由。在認證之後才知道是誰。
-  app.use('/api/*', mustChangeGate());
+  // 5. 「登入了但還不能用」的兩種狀態：只通過密碼、還沒通過第二因子的登入；還在用初始帳號 admin 的人。
+  //    兩種都只能呼叫少數幾條路由。在認證之後才知道是誰。
+  app.use('/api/*', sessionGate());
   // 6. handler。
 
   // ── 路由。各功能模組匯出 register(app, deps)，在這裡依序掛上。──
@@ -90,6 +96,11 @@ export function createApp(deps) {
   registerInvites(app, deps);
   registerPairing(app, deps);
   registerNotices(app, deps);
+  registerReauth(app, deps);
+  registerPasswordChange(app, deps);
+  registerRescue(app, deps);
+  registerTotp(app, deps);
+  registerAudit(app, deps);
 
   return app;
 }

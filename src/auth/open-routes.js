@@ -22,4 +22,6 @@ export const OPEN_ROUTES = Object.freeze([
   // 輸入顯示碼的 POST /api/devices/pair/confirm 不在這裡，它要登入。
   'POST /api/auth/pair/start',
   'POST /api/auth/pair/claim',
+  // 主機救援。代碼只能由主機上的腳本產生（256 位元的亂數、15 分鐘、一次性）；無效的一律回同一個 403。
+  'POST /api/auth/rescue',
 ]);

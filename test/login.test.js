@@ -27,7 +27,7 @@ test('帳號密碼正確：發一組裝置登入，拿它呼叫 GET /api/me 回 
   const res = await login('alice', PASSWORD);
   assert.equal(res.status, 200);
   assert.match(res.body.token, /^dv_[A-Za-z0-9_-]{43}$/);
-  assert.deepEqual(Object.keys(res.body).sort(), ['absoluteExpiresAt', 'expiresAt', 'member', 'mustChangeCredentials', 'token']);
+  assert.deepEqual(Object.keys(res.body).sort(), ['absoluteExpiresAt', 'expiresAt', 'member', 'mustChangeCredentials', 'token', 'totpRequired']);
   assert.deepEqual(res.body.member, { id: alice.id, name: 'Alice', isAdmin: false });
   assert.equal(res.body.mustChangeCredentials, false);
   assert.equal(res.body.expiresAt, T0 + 720 * 3_600_000); // 閒置期限：HUMAN_TOKEN_TTL_HOURS 預設 720

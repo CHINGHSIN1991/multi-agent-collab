@@ -36,13 +36,19 @@ export function upcomingRoute(c) {
   return null;
 }
 
+/**
+ * 只通過密碼那一步的登入可以存在多久。這段時間內它只能用來送第二因子的代碼（見 credentials.js 的 sessionGate）。
+ */
+export const TOTP_PENDING_TTL_MS = 10 * 60_000;
+
 /** 裝置的 last_used_at 最多多久寫一次。每個請求都寫的話，讀取的請求也會變成資料庫寫入。 */
 export const DEVICE_TOUCH_INTERVAL_MS = 60_000;
 
 // 兩個查詢的欄位清單各寫一次，不抽成共用的字串再拼進去：SQL 裡不出現 ${（test/abuse/sql.test.js 會掃）。
 async function findByDeviceToken(db, hash, now, lifetime) {
   const row = await db.get(
-    `SELECT p.id, p.kind, p.name, p.code, p.role, p.role_key, p.status, p.is_admin, p.owner_id, d.id AS device_id, d.created_at, d.last_used_at, d.expires_at, d.revoked_at, c.username
+    `SELECT p.id, p.kind, p.name, p.code, p.role, p.role_key, p.status, p.is_admin, p.owner_id, d.id AS device_id, d.created_at, d.last_used_at, d.expires_at, d.revoked_at, d.auth_at, d.totp_pending, d.pwd_reset_until, c.username,
+            (SELECT 1 FROM totp t WHERE t.participant_id = p.id AND t.enabled_at IS NOT NULL) AS totp_enabled
        FROM devices d JOIN participants p ON p.id = d.participant_id
        LEFT JOIN credentials c ON c.participant_id = p.id
       WHERE d.token_hash = ?`,
@@ -58,7 +64,12 @@ async function findByDeviceToken(db, hash, now, lifetime) {
   if (Math.max(row.last_used_at, row.created_at) + lifetime.idleMs <= now) return null;
   // 絕對期限：直接從 created_at 算，不靠 expires_at。就算 expires_at 被延過頭，這一條照樣擋得住。
   if (row.created_at + lifetime.maxAgeMs <= now) return null;
-  await touchDevice(db, row, now, lifetime);
+  // 只通過密碼、還沒通過第二因子的登入：從建立起算的固定期限，用得再勤也不延長。
+  if (row.totp_pending === 1) {
+    if (row.created_at + TOTP_PENDING_TTL_MS <= now) return null;
+  } else {
+    await touchDevice(db, row, now, lifetime);
+  }
   // 帳號還是 admin：用 ADMIN_PASSWORD 建立的初始帳號，還沒改過帳號與密碼（見 credentials.js）。
   return { row, authKind: 'device', deviceId: row.device_id, mustChangeCredentials: row.username === RESERVED_USERNAME };
 }
@@ -92,7 +103,7 @@ async function findByAiToken(db, hash, now) {
   // 先確認成員與所屬人類都還有效才看期限：被停用的 AI 不會從回應得知自己的 Token 曾經有效。
   // token_expires_at 是 0 代表不會過期。
   if (row.token_expires_at !== 0 && row.token_expires_at <= now) return { expired: true };
-  return { row, authKind: 'token', deviceId: null, mustChangeCredentials: false };
+  return { row: { ...row, auth_at: 0, totp_pending: 0, pwd_reset_until: 0, totp_enabled: null }, authKind: 'token', deviceId: null, mustChangeCredentials: false };
 }
 
 /**
@@ -147,6 +158,11 @@ export function authenticate({ db, openRoutes, deviceLifetime, now = Date.now })
         authKind: found.authKind, // 'device'（人類的裝置登入）或 'token'（AI Token）
         deviceId: found.deviceId,
         mustChangeCredentials: found.mustChangeCredentials,
+        // 以下四項只對人類的裝置登入有意義（AI 的都是 0／false）。
+        authAt: row.auth_at, // 這台裝置最後一次驗證密碼或第二因子的時間，requireRecentAuth() 用
+        totpPending: row.totp_pending === 1, // 只通過了密碼，還沒通過第二因子
+        totpEnabled: row.totp_enabled === 1,
+        passwordResetUntil: row.pwd_reset_until, // 救援登入後，到這個時間之前可以不帶舊密碼設新密碼
       }),
     );
     return next();
@@ -172,4 +188,34 @@ export function requireAdmin(c) {
   const me = requireHuman(c);
   if (!me.isAdmin) throw new ApiError(403, 'ADMIN_ONLY', 'Only the group admin can do this');
   return me;
+}
+
+/**
+ * 敏感操作要有第二因子的管理員才能做（SECURITY-REVIEW 的 S-06）。還沒啟用 TOTP 的管理員回 403 TOTP_SETUP_REQUIRED。
+ * 管理員的密碼外洩時，沒有第二因子的話，對方直接就是管理員。
+ */
+export function requireAdminTotp(c) {
+  const me = requireAdmin(c);
+  if (!me.totpEnabled) throw new ApiError(403, 'TOTP_SETUP_REQUIRED', 'The admin must enable two-factor authentication first');
+  return me;
+}
+
+/**
+ * 重新驗證（step-up）：這台裝置在最近 minutes 分鐘內驗證過密碼或第二因子才放行，否則丟 403 REAUTH_REQUIRED。
+ * 登入狀態不等於可以做任何事：裝置登入可以放 90 天，而它可能是被偷走的。
+ *
+ * 什麼算「驗證過」（都記在 devices.auth_at）：
+ *   * 沒有啟用 TOTP 的成員：用密碼登入、用邀請設定密碼、POST /api/auth/reauth 再輸入一次密碼。
+ *   * 啟用了 TOTP 的成員：只有通過 TOTP 或備用碼（POST /api/auth/totp）。密碼不算——
+ *     否則偷到裝置登入又知道密碼的人，可以用密碼把第二因子關掉。
+ *   * 救援登入算（它本來就是用來在遺失驗證器時進來的）。配對來的裝置不算，要自己驗一次。
+ * 回應裡的 method 告訴用戶端該請使用者輸入什麼。
+ *
+ * @param {object} me 已認證的成員
+ * @param {number} minutes
+ * @param {number} t 現在的時間
+ */
+export function requireRecentAuth(me, minutes, t) {
+  if (me.authKind === 'device' && me.authAt > 0 && me.authAt > t - minutes * 60_000 && me.authAt <= t) return;
+  throw new ApiError(403, 'REAUTH_REQUIRED', 'Confirm your identity again to do this', { method: me.totpEnabled ? 'totp' : 'password', maxAgeMinutes: minutes });
 }

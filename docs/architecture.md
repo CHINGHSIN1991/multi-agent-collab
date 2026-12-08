@@ -39,7 +39,7 @@ Hono app（大小上限 → 認證 → 限流 → 路由）      ← src/app.js
 | 2 | 安全標頭 | 在認證之前，401、403、429 的回應才會也帶著標頭 | Day 8 |
 | 3 | 認證 | 預設拒絕：只有公開清單裡的路由不用 Token；通過後 `c.set('me', 成員)`。見 [authentication.md](authentication.md) | 已實作 |
 | 4 | 限流 | 在認證之後，才有成員 ID 可以計數 | 已實作 |
-| 5 | 先改初始帳密 | 還在用初始帳號 `admin` 的人只能呼叫少數幾條路由。在認證之後才知道是誰。見 [login.md](login.md) | 已實作 |
+| 5 | 登入了但還不能用 | 只通過密碼、還沒通過第二因子的登入，以及還在用初始帳號 `admin` 的人，都只能呼叫少數幾條路由。在認證之後才知道是誰。見 [recovery.md](recovery.md) | 已實作 |
 | 6 | handler | | |
 
 ## 伺服器程式的檔案
@@ -52,18 +52,21 @@ Hono app（大小上限 → 認證 → 限流 → 路由）      ← src/app.js
 | [src/errors.js](../src/errors.js) | `ApiError(status, code, message, extra)` 與統一的錯誤格式。`onError` 把 `ApiError` 轉成對應的狀態碼，其他例外一律回固定的 500，細節只寫進日誌。`notFound` 把 Hono 預設的純文字 404 換成 JSON |
 | [src/http.js](../src/http.js) | `readJson(c)`：包住 `c.req.json()`，解析失敗或本文不是 JSON 物件時回 400 `INVALID_JSON`。所有 handler 都用它讀本文，不直接呼叫 `c.req.json()`。`allowEmpty` 讓「所有欄位都可以不填」的路由接受完全沒有本文的請求 |
 | [src/auth/tokens.js](../src/auth/tokens.js) | `newToken(prefix)`、`hashToken(token)`、`randId(prefix)`、`newSecret()`、`newPairCode()`。只用 Web Crypto |
-| [src/auth/authenticate.js](../src/auth/authenticate.js) | 認證中介層（含裝置登入的兩個期限），以及 `requireMember`、`requireHuman`、`requireAdmin` |
+| [src/auth/authenticate.js](../src/auth/authenticate.js) | 認證中介層（含裝置登入的兩個期限），以及 `requireMember`、`requireHuman`、`requireAdmin`、`requireAdminTotp`、`requireRecentAuth` |
 | [src/auth/open-routes.js](../src/auth/open-routes.js) | 不需要登入的路由清單。要公開一條路由只能改這裡 |
 | [src/auth/password.js](../src/auth/password.js) | 帳號與密碼的規則、雜湊字串的格式、`createPasswordHasher()`（同時進行的雜湊數量上限）。不算 scrypt 本身 |
 | [node-password.js](../node-password.js) | Node 專用：用 `node:crypto` 算 scrypt，讀常見密碼清單。`createNodePasswords()` 的結果就是 `deps.passwords` |
-| [src/auth/login.js](../src/auth/login.js)、[src/auth/login-throttle.js](../src/auth/login-throttle.js) | `POST /api/auth/password` 與登入失敗的節流。後者的固定視窗計數也給配對確認用 |
+| [src/auth/login.js](../src/auth/login.js)、[src/auth/login-throttle.js](../src/auth/login-throttle.js) | `POST /api/auth/password` 與登入失敗的節流。後者的固定視窗計數也給配對確認用，遞增等待的計數也給重新驗證與第二因子用 |
 | [src/auth/first-run.js](../src/auth/first-run.js) | `prepareFirstRun()`（啟動時呼叫）與 `POST /api/setup/first-admin` |
-| [src/auth/credentials.js](../src/auth/credentials.js) | 「先改初始帳密」的中介層與 `POST /api/me/credentials` |
+| [src/auth/credentials.js](../src/auth/credentials.js) | `sessionGate()`（「登入了但還不能用」的中介層）與 `POST /api/me/credentials` |
+| [src/auth/reauth.js](../src/auth/reauth.js)、[src/auth/password-change.js](../src/auth/password-change.js) | 用密碼重新驗證、改密碼。見 [recovery.md](recovery.md) |
+| [src/auth/rescue.js](../src/auth/rescue.js)、[scripts/admin-rescue.js](../scripts/admin-rescue.js) | 主機救援：產生連結的函式與 `POST /api/auth/rescue`；後者是在主機上執行的腳本 |
+| [src/auth/totp.js](../src/auth/totp.js) | 第二因子：TOTP、備用碼、設定與驗證的路由。見 [two-factor.md](two-factor.md) |
 | [src/auth/devices.js](../src/auth/devices.js) | 發裝置登入（三種登入方式共用）、裝置的標籤、`GET /api/devices`、登出。見 [devices.md](devices.md) |
 | [src/auth/invites.js](../src/auth/invites.js) | 邀請連結：管理員的建立、清單、重新產生、取消；公開的 peek 與用邀請。見 [invites-pairing.md](invites-pairing.md) |
 | [src/auth/pairing.js](../src/auth/pairing.js) | 配對：新裝置發起、已登入的裝置確認、新裝置領取 |
 | [src/notices.js](../src/notices.js) | 給本人的安全通知：寫入的敘述、`GET /api/me/notices`、`POST /api/me/notices/read` |
-| [src/audit.js](../src/audit.js) | `auditStatement()`：產生寫一筆稽核紀錄的敘述 |
+| [src/audit.js](../src/audit.js) | 稽核紀錄：事件清單、`auditStatement()`、不含憑證的檢查、`GET /api/admin/audit`。見 [audit.md](audit.md) |
 | [src/ratelimit.js](../src/ratelimit.js) | `createRateLimiter()`（固定視窗、有大小上限）與以成員為鍵的中介層 |
 | [src/me.js](../src/me.js) | `GET /api/me` |
 | [src/config.js](../src/config.js) | `loadConfig(env)`：集中讀環境變數，驗證型別與範圍，不合法就丟 `ConfigError`，不默默改用預設值 |

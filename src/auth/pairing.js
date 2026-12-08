@@ -16,7 +16,7 @@
 import { auditStatement } from '../audit.js';
 import { ApiError, errorResponse } from '../errors.js';
 import { readJson } from '../http.js';
-import { requireHuman } from './authenticate.js';
+import { requireHuman, requireRecentAuth } from './authenticate.js';
 import { deviceLabel, deviceLifetime, loginResponse, newDeviceFollowUps, prepareDevice } from './devices.js';
 import { releaseStatement, reserveFixedWindow } from './login-throttle.js';
 import { RESERVED_USERNAME } from './password.js';
@@ -32,6 +32,8 @@ export const PAIRING = Object.freeze({
   /** 每位成員在一個視窗內可以輸入幾次錯的顯示碼。 */
   confirmFails: 5,
   confirmWindowMs: 5 * 60_000,
+  /** 確認（綁定）之前，要在這幾分鐘內驗證過密碼或第二因子。 */
+  confirmReauthMinutes: 15,
 });
 
 const SECRET = /^[A-Za-z0-9_-]{43}$/;
@@ -135,6 +137,10 @@ export function register(app, deps) {
     const t = now();
     const ip = clientIp(c);
     c.header('Cache-Control', 'no-store');
+    // 綁定會發出一組新的裝置登入，絕對期限從頭算起。只要求「已登入」的話，偷到裝置登入的人可以
+    // 自己發起、自己確認、自己領取，每 90 天換一台新的，絕對期限就形同虛設（SECURITY-REVIEW 的 S-06）。
+    // 所以綁定之前要在最近幾分鐘內驗證過密碼或第二因子；只看資訊的那一步不用。
+    if (binding) requireRecentAuth(me, settings.confirmReauthMinutes, t);
 
     // 失敗次數以成員為單位，存在資料庫：攻擊者打錯再多次，被限制的只有他自己，別人的配對不受影響。
     const failKey = `pair:${me.id}`;
@@ -159,13 +165,15 @@ export function register(app, deps) {
       return c.json({ id: row.id, confirmed: false, device: { label: row.label, ip: row.ip, startedAt: row.created_at }, expiresAt: row.expires_at });
     }
 
+    // 新裝置那一端的 IP 要記進稽核紀錄（配對的列過期就刪了，之後查不到）。先讀出來，寫入時再用和綁定相同的條件確認一次。
+    const pending = await db.get('SELECT ip FROM pair_codes WHERE id = ? AND code = ? AND confirmed_at IS NULL AND used_at IS NULL AND expires_at > ?', [body.id, code, t]);
     // 稽核紀錄與「把佔用的那一次還回去」排在綁定之前，條件和綁定的 UPDATE 相同（理由見 devices.js 的 revoke）。
     const [, , bound] = await db.batch([
-      {
-        sql: `INSERT INTO audit_log (at, event, actor_id, target, ip, result, detail)
-              SELECT ?, 'pair.confirm', ?, id, ?, 'ok', 'new device from ' || ip FROM pair_codes WHERE id = ? AND code = ? AND confirmed_at IS NULL AND used_at IS NULL AND expires_at > ?`,
-        params: [t, me.id, ip, body.id, code, t],
-      },
+      auditStatement(
+        'pair.confirm',
+        { at: t, actorId: me.id, target: body.id, ip, result: 'ok', detail: `new device from ${pending?.ip ?? ''}` },
+        { sql: 'EXISTS (SELECT 1 FROM pair_codes WHERE id = ? AND code = ? AND confirmed_at IS NULL AND used_at IS NULL AND expires_at > ?)', params: [body.id, code, t] },
+      ),
       {
         sql: `UPDATE login_fails SET count = max(count - 1, 0)
                WHERE key = ? AND EXISTS (SELECT 1 FROM pair_codes WHERE id = ? AND code = ? AND confirmed_at IS NULL AND used_at IS NULL AND expires_at > ?)`,
@@ -215,11 +223,12 @@ export function register(app, deps) {
 
     // 「建立裝置」與「標記已領走」在同一個交易裡，條件寫在 SQL 裡（理由同 invites.js）：
     // 同時送來的兩個領取請求，只有先執行的那個建得出裝置。
-    const device = await prepareDevice({ t, lifetime, label: row.label });
+    // authAt: 0 —— 配對來的裝置沒有驗證過密碼或第二因子。要做敏感操作（包括再替別的裝置確認配對）得自己驗一次。
+    const device = await prepareDevice({ t, lifetime, label: row.label, authAt: 0 });
     const [created] = await db.batch([
       { sql: CLAIM_DEVICE, params: [device.deviceId, device.tokenHash, t, t, device.expiresAt, row.id, pairHash, t] },
       { sql: 'UPDATE pair_codes SET used_at = ? WHERE id = ? AND used_at IS NULL AND EXISTS (SELECT 1 FROM devices WHERE id = ?)', params: [t, row.id, device.deviceId] },
-      ...newDeviceFollowUps(device, { ip: clientIp(c), via: 'pair' }),
+      ...newDeviceFollowUps(device, { participantId: row.member_id, ip: clientIp(c), via: 'pair' }),
     ]);
     if (created.changes !== 1) return noSuchPairing(c);
     return c.json({

@@ -60,7 +60,7 @@ test('驗收：帶有效 Token 呼叫 GET /api/me 回 200 與正確的成員（�
   assert.equal(a.status, 200);
   assert.deepEqual(a.body, {
     id: human.id, kind: 'human', name: 'Alice', code: a.body.code, role: '', roleKey: '', isAdmin: true, ownerId: null, authKind: 'device',
-    mustChangeCredentials: false,
+    mustChangeCredentials: false, totpEnabled: true, authAt: a.body.authAt,
   });
 
   const b = await call('GET', '/api/me', { token: other.token });
@@ -76,7 +76,7 @@ test('驗收：帶有效 Token 呼叫 GET /api/me 回 200 與正確的成員（�
 
   // 回應只有這幾個欄位，裡面沒有任何 Token 或雜湊。
   // （不用 /dv_|ai_/ 這種樣式比對：識別碼是亂數，偶爾會剛好含有這幾個字。）
-  const fields = ['authKind', 'code', 'id', 'isAdmin', 'kind', 'mustChangeCredentials', 'name', 'ownerId', 'role', 'roleKey'];
+  const fields = ['authAt', 'authKind', 'code', 'id', 'isAdmin', 'kind', 'mustChangeCredentials', 'name', 'ownerId', 'role', 'roleKey', 'totpEnabled'];
   for (const res of [a, b, c]) {
     assert.deepEqual(Object.keys(res.body).sort(), fields);
     for (const { token } of [human, other, ai]) {

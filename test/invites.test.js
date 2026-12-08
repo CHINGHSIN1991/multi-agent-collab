@@ -40,7 +40,7 @@ test('驗收：邀請連結能建立新成員並登入；第二次使用失敗',
   const joined = await accept(created.code);
   assert.equal(joined.status, 201);
   assert.equal(joined.headers.get('cache-control'), 'no-store');
-  assert.deepEqual(Object.keys(joined.body).sort(), ['absoluteExpiresAt', 'expiresAt', 'member', 'mustChangeCredentials', 'token']);
+  assert.deepEqual(Object.keys(joined.body).sort(), ['absoluteExpiresAt', 'expiresAt', 'member', 'mustChangeCredentials', 'token', 'totpRequired']);
   assert.match(joined.body.token, /^dv_[A-Za-z0-9_-]{43}$/);
   assert.equal(joined.body.member.name, 'Bob');
   assert.equal(joined.body.member.isAdmin, false);

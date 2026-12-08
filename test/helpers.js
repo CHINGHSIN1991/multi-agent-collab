@@ -13,6 +13,7 @@ import { createApp } from '../src/app.js';
 import { requireAdmin, requireHuman } from '../src/auth/authenticate.js';
 import { createPasswordHasher, createPasswordPolicy } from '../src/auth/password.js';
 import { TOKEN_PREFIX, hashToken, newToken, randId } from '../src/auth/tokens.js';
+import { base32Decode, newTotpSecret, totpAt } from '../src/auth/totp.js';
 import { loadConfig } from '../src/config.js';
 import { ApiError } from '../src/errors.js';
 import { readJson } from '../src/http.js';
@@ -128,12 +129,15 @@ let seedCounter = 0;
  * 直接在資料庫建立一位人類，並給他一台已登入的裝置。回傳 { id, token, deviceId, name }。
  * token 是原文，資料庫裡只有雜湊。需要某個身分、但不是在測登入本身的測試用這個。
  * 裝置的閒置期限預設是建立後一小時；會把時間快轉更久的測試要傳 expiresAt。
+ * authAt：這台裝置最後一次驗證密碼或第二因子的時間，預設是建立的時間（像剛用密碼登入）；傳 0 代表沒有驗證過。
+ * totp：有沒有啟用第二因子，預設管理員有（管理員的敏感操作要求有）。回傳的 totpSecret 是 base32 的密鑰。
  */
-export async function seedHuman(db, { name, status = 'active', isAdmin = false, at, expiresAt, revokedAt = null } = {}) {
+export async function seedHuman(db, { name, status = 'active', isAdmin = false, at, expiresAt, revokedAt = null, authAt, totp = isAdmin } = {}) {
   const n = ++seedCounter;
   const id = randId('p');
   const deviceId = randId('dev');
   const token = newToken(TOKEN_PREFIX.device);
+  const totpSecret = newTotpSecret();
   // at：成員與裝置的建立時間。測試把 now 固定在別的時間點時要傳，否則裝置的絕對期限是從真實時間起算的。
   const t = at ?? Date.now();
   name ??= `human-${n}`;
@@ -143,12 +147,16 @@ export async function seedHuman(db, { name, status = 'active', isAdmin = false, 
       params: [id, 'human', name, `H${n}`, status, isAdmin ? 1 : 0, t, t],
     },
     {
-      sql: 'INSERT INTO devices (id, participant_id, token_hash, created_at, last_used_at, expires_at, revoked_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
-      params: [deviceId, id, await hashToken(token), t, t, expiresAt ?? t + 3_600_000, revokedAt],
+      sql: 'INSERT INTO devices (id, participant_id, token_hash, created_at, last_used_at, expires_at, revoked_at, auth_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+      params: [deviceId, id, await hashToken(token), t, t, expiresAt ?? t + 3_600_000, revokedAt, authAt ?? t],
     },
+    ...(totp ? [{ sql: 'INSERT INTO totp (participant_id, secret, created_at, enabled_at) VALUES (?, ?, ?, ?)', params: [id, totpSecret, t, t] }] : []),
   ]);
-  return { id, token, deviceId, name };
+  return { id, token, deviceId, name, totpSecret: totp ? totpSecret : null };
 }
+
+/** 驗證器 App 在時間 t 會顯示的代碼。secret 是 base32 的密鑰（seedHuman 的 totpSecret，或 setup 回傳的）。 */
+export const totpCode = (secret, t) => totpAt(base32Decode(secret), t);
 
 /** 直接在資料庫建立一隻 AI 與它的 Token。expiresAt 是 0 代表不會過期。回傳 { id, token, name }。 */
 export async function seedAi(db, { ownerId, name, status = 'active', expiresAt = 0 } = {}) {

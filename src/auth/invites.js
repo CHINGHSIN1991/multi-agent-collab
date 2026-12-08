@@ -5,10 +5,10 @@
 //
 // 無效的邀請（不存在、過期、已取消、已用過）對外一律是同一個回應：
 // 拿著一條舊連結的人，分不出它是被用掉了、被取消了，還是從來沒有存在過。
-import { auditStatement } from '../audit.js';
+import { auditStatement, ifDeviceExists } from '../audit.js';
 import { ApiError, errorResponse } from '../errors.js';
 import { readJson } from '../http.js';
-import { requireAdmin } from './authenticate.js';
+import { requireAdmin, requireAdminTotp } from './authenticate.js';
 import { deviceLabel, deviceLifetime, issueDeviceStatements, loginResponse, prepareDevice } from './devices.js';
 import { busyResponse } from './login.js';
 import { HasherBusyError, RESERVED_USERNAME, normalizeUsername } from './password.js';
@@ -73,8 +73,9 @@ export function register(app, deps) {
 
   // ── 管理員：建立、列出、重新產生、取消 ──────────────────────────────────────
 
+  // 建立與重新產生會發出「能變成一位新成員」的憑證，所以要有第二因子的管理員才能做。列出與取消只會減少風險，不用。
   app.post('/api/invites', async (c) => {
-    const me = requireAdmin(c);
+    const me = requireAdminTotp(c);
     const body = await readJson(c);
     const name = normalizeDisplayText(body.name, { min: 1, max: NAME_MAX });
     if (name === null) throw new ApiError(400, 'INVALID_NAME', 'name must be 1 to 40 characters without control characters');
@@ -108,11 +109,7 @@ export function register(app, deps) {
                  AND NOT EXISTS (SELECT 1 FROM invites WHERE name = ? COLLATE NOCASE AND used_at IS NULL AND revoked_at IS NULL AND participant_id IS NULL AND expires_at > ?)`,
         params: [id, await hashToken(code), name, role, projectsJson, me.id, t, expiresAt, name, name, t],
       },
-      {
-        sql: `INSERT INTO audit_log (at, event, actor_id, target, ip, result, detail)
-              SELECT ?, 'invite.create', ?, id, ?, 'ok', '' FROM invites WHERE id = ?`,
-        params: [t, me.id, clientIp(c), id],
-      },
+      auditStatement('invite.create', { at: t, actorId: me.id, target: id, ip: clientIp(c), result: 'ok' }, { sql: 'EXISTS (SELECT 1 FROM invites WHERE id = ?)', params: [id] }),
     ]);
     if (created.changes !== 1) throw new ApiError(409, 'NAME_TAKEN', 'This name is already in use by a member or a pending invite');
     c.header('Cache-Control', 'no-store');
@@ -145,7 +142,7 @@ export function register(app, deps) {
 
   // 換一組新的邀請碼，舊的立刻失效。過期的邀請也可以重新產生（等於延長）；已用過或已取消的不行。
   app.post('/api/invites/:id/regenerate', async (c) => {
-    const me = requireAdmin(c);
+    const me = requireAdminTotp(c);
     // 唯一的欄位 expiresIn 可以不填，所以完全不帶本文也可以（和取消一樣）。
     const body = await readJson(c, { allowEmpty: true });
     const ttlMs = parseTtl(body.expiresIn);
@@ -164,11 +161,11 @@ export function register(app, deps) {
                                         AND o.used_at IS NULL AND o.revoked_at IS NULL AND o.participant_id IS NULL AND o.expires_at > ?)`,
             params: [await hashToken(code), expiresAt, id, t],
           },
-          {
-            sql: `INSERT INTO audit_log (at, event, actor_id, target, ip, result, detail)
-                  SELECT ?, 'invite.regenerate', ?, id, ?, 'ok', '' FROM invites WHERE id = ? AND token_hash = ?`,
-            params: [t, me.id, clientIp(c), id, await hashToken(code)],
-          },
+          auditStatement(
+            'invite.regenerate',
+            { at: t, actorId: me.id, target: id, ip: clientIp(c), result: 'ok' },
+            { sql: 'EXISTS (SELECT 1 FROM invites WHERE id = ? AND token_hash = ?)', params: [id, await hashToken(code)] },
+          ),
         ])
       : [{ changes: 0 }];
     if (updated.changes !== 1) {
@@ -188,11 +185,11 @@ export function register(app, deps) {
     // 稽核紀錄排在前面，條件和取消的 UPDATE 相同（理由見 devices.js 的 revoke）。
     const [, updated] = INVITE_ID.test(id)
       ? await db.batch([
-          {
-            sql: `INSERT INTO audit_log (at, event, actor_id, target, ip, result, detail)
-                  SELECT ?, 'invite.cancel', ?, id, ?, 'ok', '' FROM invites WHERE id = ? AND used_at IS NULL AND revoked_at IS NULL AND participant_id IS NULL`,
-            params: [t, me.id, clientIp(c), id],
-          },
+          auditStatement(
+            'invite.cancel',
+            { at: t, actorId: me.id, target: id, ip: clientIp(c), result: 'ok' },
+            { sql: 'EXISTS (SELECT 1 FROM invites WHERE id = ? AND used_at IS NULL AND revoked_at IS NULL AND participant_id IS NULL)', params: [id] },
+          ),
           { sql: 'UPDATE invites SET revoked_at = ? WHERE id = ? AND used_at IS NULL AND revoked_at IS NULL AND participant_id IS NULL', params: [t, id] },
         ])
       : [null, { changes: 0 }];
@@ -275,7 +272,7 @@ export function register(app, deps) {
             params: [username, pwdHash, t, id],
           },
           ...issueDeviceStatements(device, { participantId: id, ip, via: 'invite' }),
-          auditStatement('invite.use', { at: t, actorId: id, target: invite.id, ip, result: 'ok', ifDevice: device.deviceId }),
+          auditStatement('invite.use', { at: t, actorId: id, target: invite.id, ip, result: 'ok' }, ifDeviceExists(device.deviceId)),
         ]);
       } catch (err) {
         // 違反唯一約束時整個交易還原，邀請沒有被用掉。可能是帳號、名稱，或顯示用短代碼剛好重複。

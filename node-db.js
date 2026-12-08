@@ -25,7 +25,7 @@ export function openDatabase(file = ':memory:') {
   try {
     // 外鍵檢查在 SQLite 是「每條連線」的設定，預設關閉，所以每次開啟都要設。
     handle.exec('PRAGMA foreign_keys = ON');
-    // 另一個程序（例如 Day 7 的救援腳本）正在寫入時，等它最多 5 秒，而不是立刻失敗。
+    // 另一個程序（例如救援腳本 scripts/admin-rescue.js）正在寫入時，等它最多 5 秒，而不是立刻失敗。
     handle.exec('PRAGMA busy_timeout = 5000');
     // WAL：讀取不擋寫入、寫入不擋讀取。記憶體資料庫沒有 WAL，這行對它沒有作用。
     // 檔案不是 SQLite 資料庫時，錯誤在這一行才出現（開檔是延後的）。

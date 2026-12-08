@@ -65,6 +65,35 @@ const RESERVE_IP = `
 const seconds = (ms) => Math.max(1, Math.ceil(ms / 1000));
 
 /**
+ * 「連錯幾次之後，下一次要等，等待時間每次加倍」的計數，存在 login_fails。和登入的帳號＋IP 計數是同一個敘述；
+ * 重新驗證密碼（鍵 pwd:<成員 ID>）與第二因子的代碼（鍵 totp:<成員 ID>）也用它。
+ * 一樣是先記再驗：呼叫端先呼叫這個函式，allowed 是 false 就不驗；驗過了再用 clearStatement() 清掉。
+ *
+ * @param {object} settings { delayFrom, baseDelayMs, maxDelayMs, forgetAfterMs }，意義同 LOGIN_THROTTLE
+ * @returns {Promise<{ allowed: boolean, retryAfterSec: number }>}
+ */
+export async function reserveBackoff(db, key, t, { delayFrom, baseDelayMs, maxDelayMs, forgetAfterMs }) {
+  const forgetBefore = t - forgetAfterMs;
+  const reserved = await db.get(RESERVE_ACCOUNT, [key, t, forgetBefore, forgetBefore, delayFrom, maxDelayMs, baseDelayMs, delayFrom - 1, maxDelayMs]);
+  if (reserved) return { allowed: true, retryAfterSec: 0 };
+  const blocked = await db.get(LOCKED_UNTIL, [key]);
+  // 兩個敘述之間那一列被清掉的機率極低；真的發生就當成等一秒。
+  return { allowed: false, retryAfterSec: seconds((blocked?.locked_until ?? t + 1000) - t) };
+}
+
+/** 驗證成功後清掉 reserveBackoff() 的計數（放進 db.batch() 或 db.run()）。 */
+export function clearStatement(key) {
+  return { sql: 'DELETE FROM login_fails WHERE key = ?', params: [key] };
+}
+
+/**
+ * 已登入的人再驗一次密碼或第二因子時的節流：每位成員連錯 5 次之後開始要等。
+ * 以成員為單位而不是成員＋IP：會打到這裡的人已經拿著那位成員的裝置登入（或他的密碼），換 IP 不該讓他多猜幾次。
+ * 代價是拿著被偷的登入的人可以讓本人在重新驗證時要等（最長 15 分鐘）；登入本身不受影響。
+ */
+export const STEP_UP_THROTTLE = Object.freeze({ delayFrom: 5, baseDelayMs: 1000, maxDelayMs: 15 * 60_000, forgetAfterMs: 24 * 60 * 60_000 });
+
+/**
  * 固定視窗的計數，存在 login_fails：把 key 的計數加一，回傳 { count, locked_until }（locked_until 是視窗結束的時間）。
  * 和登入的每 IP 計數是同一個敘述；配對確認的失敗次數也用它（鍵是 pair:<成員 ID>）。
  * 一樣是「先記再做」：呼叫端先呼叫這個函式，count 超過上限就不做後面的事；成功了再用 releaseStatement() 還回去。
@@ -113,14 +142,8 @@ export function createLoginThrottle({ db, ipLimit, settings = LOGIN_THROTTLE }) 
       if (perIp.count > ipLimit) waitMs = perIp.locked_until - t;
 
       if (username !== null) {
-        const key = accountKey(username, ip);
-        const forgetBefore = t - forgetAfterMs;
-        const reserved = await db.get(RESERVE_ACCOUNT, [key, t, forgetBefore, forgetBefore, delayFrom, maxDelayMs, baseDelayMs, delayFrom - 1, maxDelayMs]);
-        if (!reserved) {
-          const blocked = await db.get(LOCKED_UNTIL, [key]);
-          // 兩個敘述之間那一列被清掉的機率極低；真的發生就當成等一秒。
-          waitMs = Math.max(waitMs, (blocked?.locked_until ?? t + 1000) - t);
-        }
+        const account = await reserveBackoff(db, accountKey(username, ip), t, { delayFrom, baseDelayMs, maxDelayMs, forgetAfterMs });
+        if (!account.allowed) waitMs = Math.max(waitMs, account.retryAfterSec * 1000);
       }
       return { allowed: waitMs <= 0, retryAfterSec: waitMs > 0 ? seconds(waitMs) : 0 };
     },

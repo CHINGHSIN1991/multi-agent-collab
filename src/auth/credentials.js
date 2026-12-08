@@ -1,25 +1,40 @@
-// 初始帳號（admin）的強制改帳密。一般的改密碼（PUT /api/me/password）在 Day 7。
+// 初始帳號（admin）的強制改帳密，以及擋住「登入了但還不能用」的中介層。一般的改密碼在 password-change.js。
 import { auditStatement } from '../audit.js';
 import { ApiError, errorResponse } from '../errors.js';
 import { readJson } from '../http.js';
 import { requireHuman, upcomingRoute } from './authenticate.js';
 import { busyResponse } from './login.js';
-import { HasherBusyError, PASSWORD_MAX_UNITS, RESERVED_USERNAME, normalizeUsername } from './password.js';
+import { HasherBusyError, RESERVED_USERNAME, normalizeUsername } from './password.js';
+import { clearPasswordAttempts, verifyCurrentPassword } from './reauth.js';
 
 /** 帳號還是 admin 的人只能呼叫這幾條路由（'方法 樣式'，和公開路徑清單同一種寫法）。 */
 export const MUST_CHANGE_ALLOWED = Object.freeze(['GET /api/me', 'POST /api/me/credentials', 'POST /api/auth/logout']);
 
 /**
- * 中介層，掛在認證之後。用 ADMIN_PASSWORD 建立的 admin 帳號在改掉帳號與密碼之前，
- * 除了 MUST_CHANGE_ALLOWED 以外的路由一律回 403 MUST_CHANGE_CREDENTIALS。
- * 和認證一樣是預設拒絕：之後新增的路由不用另外記得擋。
+ * 只通過密碼、還沒通過第二因子的登入只能呼叫這兩條路由：送出代碼，以及登出。
+ * 連 GET /api/me 都不行：在通過第二因子之前，這組登入不代表任何人。
  */
-export function mustChangeGate(allowedRoutes = MUST_CHANGE_ALLOWED) {
-  const allowed = new Set(allowedRoutes);
-  return async function mustChange(c, next) {
-    if (!c.get('me')?.mustChangeCredentials) return next();
+export const TOTP_PENDING_ALLOWED = Object.freeze(['POST /api/auth/totp', 'POST /api/auth/logout']);
+
+/**
+ * 中介層，掛在認證之後。兩種「登入了但還不能用」的狀態都在這裡擋，而且都是預設拒絕：
+ * 之後新增的路由不用另外記得擋。
+ *
+ *   1. 只通過密碼、還沒通過第二因子（totpPending）：除了 TOTP_PENDING_ALLOWED 一律回 403 SECOND_FACTOR_REQUIRED。
+ *   2. 用 ADMIN_PASSWORD 建立的 admin 帳號還沒改掉帳號與密碼：除了 MUST_CHANGE_ALLOWED 一律回 403 MUST_CHANGE_CREDENTIALS。
+ */
+export function sessionGate({ mustChangeAllowed = MUST_CHANGE_ALLOWED, totpPendingAllowed = TOTP_PENDING_ALLOWED } = {}) {
+  const mustChange = new Set(mustChangeAllowed);
+  const totpPending = new Set(totpPendingAllowed);
+  return async function gate(c, next) {
+    const me = c.get('me');
+    if (!me?.totpPending && !me?.mustChangeCredentials) return next();
     const route = upcomingRoute(c);
-    if (route !== null && allowed.has(route)) return next();
+    if (me.totpPending) {
+      if (route !== null && totpPending.has(route)) return next();
+      return errorResponse(c, 403, 'SECOND_FACTOR_REQUIRED', 'Enter the code from your authenticator app first');
+    }
+    if (route !== null && mustChange.has(route)) return next();
     return errorResponse(c, 403, 'MUST_CHANGE_CREDENTIALS', 'Change the initial username and password first');
   };
 }
@@ -30,11 +45,15 @@ export function register(app, deps) {
 
   app.post('/api/me/credentials', async (c) => {
     const me = requireHuman(c);
-    // 只給「還在用初始帳號」的人用。其他人改密碼走 Day 7 的端點（要重新驗證、要登出其他裝置）。
+    // 只給「還在用初始帳號」的人用。其他人改密碼走 PUT /api/me/password。
     if (!me.mustChangeCredentials) throw new ApiError(409, 'NOT_REQUIRED', 'Credentials have already been changed');
     const body = await readJson(c);
     const { currentPassword, password } = body;
-    if (typeof currentPassword !== 'string' || currentPassword === '' || typeof password !== 'string') {
+    const t = now();
+    // 剛用救援連結登入的人不用帶現在的密碼：他就是忘了才用救援的。沒有這一條的話，
+    // 還在用初始帳號的管理員救援之後會卡住——這個端點是他唯一能呼叫的，而它要他不知道的密碼。
+    const viaRescue = me.passwordResetUntil > t;
+    if ((!viaRescue && (typeof currentPassword !== 'string' || currentPassword === '')) || typeof password !== 'string') {
       throw new ApiError(400, 'BAD_REQUEST', 'currentPassword, username and password are required');
     }
     const username = normalizeUsername(body.username);
@@ -46,19 +65,24 @@ export function register(app, deps) {
     c.header('Cache-Control', 'no-store');
 
     // 拿著裝置登入不代表知道密碼（Token 可能是從別處拿到的），所以要再驗一次現在的密碼。
-    // 回 403 而不是 401：401 會讓用戶端以為登入失效了。猜測次數受每位成員的限流（每分鐘 120 次）限制。
-    const row = await db.get('SELECT pwd_hash FROM credentials WHERE participant_id = ? AND username = ?', [me.id, RESERVED_USERNAME]);
+    // 和改密碼、重新驗證共用同一個失敗計數（reauth.js）。
+    let row;
+    if (viaRescue) {
+      row = await db.get('SELECT username, pwd_hash FROM credentials WHERE participant_id = ?', [me.id]);
+    } else {
+      const checked = await verifyCurrentPassword(c, { db, hasher, me, password: currentPassword, t });
+      if (!checked.ok) return checked.response;
+      row = checked.row;
+    }
+    if (!row || row.username !== RESERVED_USERNAME) throw new ApiError(409, 'NOT_REQUIRED', 'Credentials have already been changed');
     let pwdHash;
     try {
-      const matches = row !== null && currentPassword.length <= PASSWORD_MAX_UNITS && (await hasher.verify(currentPassword, row.pwd_hash));
-      if (!matches) throw new ApiError(403, 'WRONG_PASSWORD', 'Current password is incorrect');
       pwdHash = await hasher.hash(password);
     } catch (err) {
       if (err instanceof HasherBusyError) return busyResponse(c);
       throw err;
     }
 
-    const t = now();
     let updated;
     try {
       [updated] = await db.batch([
@@ -80,7 +104,17 @@ export function register(app, deps) {
                    AND EXISTS (SELECT 1 FROM credentials WHERE participant_id = ? AND username = ? AND pwd_hash = ?)`,
           params: [me.id, me.id, username, pwdHash],
         },
-        auditStatement('password.change', { at: t, actorId: me.id, target: username, ip: clientIp(c), result: 'ok', detail: 'initial credentials replaced' }),
+        // 救援的資格用一次就沒了。
+        {
+          sql: 'UPDATE devices SET pwd_reset_until = 0 WHERE id = ? AND EXISTS (SELECT 1 FROM credentials WHERE participant_id = ? AND username = ? AND pwd_hash = ?)',
+          params: [me.deviceId, me.id, username, pwdHash],
+        },
+        clearPasswordAttempts(me.id),
+        auditStatement(
+          'password.change',
+          { at: t, actorId: me.id, target: username, ip: clientIp(c), result: 'ok', detail: viaRescue ? 'initial credentials replaced after rescue' : 'initial credentials replaced' },
+          { sql: 'EXISTS (SELECT 1 FROM credentials WHERE participant_id = ? AND username = ? AND pwd_hash = ?)', params: [me.id, username, pwdHash] },
+        ),
       ]);
     } catch (err) {
       if (err?.kind === 'unique') throw new ApiError(409, 'USERNAME_TAKEN', 'This username is already in use');

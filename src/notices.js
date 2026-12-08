@@ -28,6 +28,23 @@ export function deviceNoticeStatement(kind, { deviceId, at, detail = {} }) {
   };
 }
 
+/**
+ * 回傳寫一筆通知給指定成員的敘述。when 和 auditStatement() 的一樣：有給的話條件成立才寫，
+ * sql 是呼叫端寫死的一段條件，值只走 params。
+ *
+ * @param {string} kind 例 'password.change'
+ * @param {object} fields
+ * @param {string} fields.participantId 收件人
+ * @param {number} fields.at
+ * @param {object} [fields.detail] 會存成 JSON。不得含 Token、密碼、代碼的原文。
+ * @param {{ sql: string, params: unknown[] }} [when]
+ */
+export function noticeStatement(kind, { participantId, at, detail = {} }, when) {
+  const params = [participantId, at, kind, JSON.stringify(detail)];
+  if (when === undefined) return { sql: 'INSERT INTO account_notices (participant_id, at, kind, detail) VALUES (?, ?, ?, ?)', params };
+  return { sql: 'INSERT INTO account_notices (participant_id, at, kind, detail) SELECT ?, ?, ?, ? WHERE ' + when.sql, params: [...params, ...when.params] };
+}
+
 export function register(app, deps) {
   const { db, now = Date.now } = deps;
 

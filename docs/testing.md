@@ -1,6 +1,6 @@
 # 測試
 
-目前 235 個測試，其中包含 [plan/day-02-http-skeleton.md](../plan/day-02-http-skeleton.md) 列的 10 條、[plan/day-03-database.md](../plan/day-03-database.md) 列的 5 條、[plan/day-04-tokens-authn.md](../plan/day-04-tokens-authn.md) 列的 9 條、[plan/day-05-password-first-run.md](../plan/day-05-password-first-run.md) 列的 9 條與 [plan/day-06-devices-invites-pairing.md](../plan/day-06-devices-invites-pairing.md) 列的 9 條濫用情境。最早的 98 個在 Node 22.23.4 與 24.11.1 上跑過（macOS）；認證、登入、裝置與邀請配對這幾批新增的只在 24.11.1 上跑過。
+目前 281 個測試，其中包含 [plan/day-02-http-skeleton.md](../plan/day-02-http-skeleton.md) 列的 10 條、[plan/day-03-database.md](../plan/day-03-database.md) 列的 5 條、[plan/day-04-tokens-authn.md](../plan/day-04-tokens-authn.md) 列的 9 條、[plan/day-05-password-first-run.md](../plan/day-05-password-first-run.md) 列的 9 條與 [plan/day-06-devices-invites-pairing.md](../plan/day-06-devices-invites-pairing.md) 列的 9 條濫用情境。最早的 98 個在 Node 22.23.4 與 24.11.1 上跑過（macOS）；認證、登入、裝置與邀請配對這幾批新增的只在 24.11.1 上跑過。
 
 ```sh
 npm test          # node --test "test/**/*.test.js"，約 8 秒
@@ -29,6 +29,10 @@ npm test          # node --test "test/**/*.test.js"，約 8 秒
 | [test/invites.test.js](../test/invites.test.js) | 邀請的建立與欄位檢查、四種有效時間、peek、用邀請、重新產生、取消、清單。第一條對應計畫的驗收標準 |
 | [test/pairing.test.js](../test/pairing.test.js) | 顯示碼的格式、發起、兩段式確認、領取、期限、數量上限。第一條對應計畫的驗收標準 |
 | [test/abuse/session.test.js](../test/abuse/session.test.js) | 裝置、邀請、配對的濫用情境測試，一條對應計畫的一項。預先佔位那一條順便算出寫進威脅模型的機率 |
+| [test/audit.test.js](../test/audit.test.js) | 稽核紀錄的寫入檢查、長得像憑證的內容、不會誤判的內容、沒有別的檔案直接寫這張表、查詢與分頁 |
+| [test/totp.test.js](../test/totp.test.js) | HOTP 與 TOTP 的 RFC 測試向量、base32、設定與啟用、登入的第二步、備用碼、停用、管理員要有第二因子 |
+| [test/recovery.test.js](../test/recovery.test.js) | 重新驗證與它的節流、改密碼、救援連結、救援登入。最後兩條真的執行 `scripts/admin-rescue.js` |
+| [test/abuse/recovery.test.js](../test/abuse/recovery.test.js) | 稽核、改密碼、救援、第二因子、重新驗證的濫用情境測試，一條對應計畫的一項 |
 | `test/fixtures/schema-baseline.sql` | 第一個升級檔出現之前的 `schema.sql`，原樣留著。`test/migrations.test.js` 用它確認「舊結構加上全部升級檔」等於現在的 `schema.sql`。**不要改它** |
 | [test/fixtures/test-server.js](../test/fixtures/test-server.js) | 測試用進入點：呼叫真的 `main()`，額外掛上測試路由，並把靜態檔資料夾指到下面兩個 |
 | `test/fixtures/web/` | 假的網頁建置產物。`index.html` 的內容是 `fixture-index`，測試靠這個字串確認「回的是 index.html」；`app.js` 用來確認靜態檔拿得到 |
@@ -85,11 +89,15 @@ npm test          # node --test "test/**/*.test.js"，約 8 秒
 - **會被別的限制先擋下的測試，測到的是那個限制。** 1 MB 的密碼在本文大小上限就回 413，進不到登入的程式；所以另外用 900 KB 測。同一個 IP 送 100 個登入請求，第 11 個起就被每個 IP 的上限擋下；所以每個請求用不同的 IP，才走得到雜湊的排隊。
 - **比回應時間的測試要有對照組。** 「存在與不存在的帳號回應時間相近」的測試讓 kdf 每次多等 30 毫秒，並確認存在的帳號平均超過 25 毫秒：這個量法分得出有沒有算雜湊，「相近」才有意義。
 - **「應該拒絕啟動」的測試要處理它真的啟動了的情況。** `startServer()` 成功時要先 `stop()` 再讓斷言失敗，否則子程序留著，整個測試檔不會結束。
-- **種子資料的時間要跟著測試的時鐘。** `seedHuman()` 的時間預設從真實時間起算；測試把 `now` 固定在別的時間點時要傳 `at`，否則裝置的絕對期限是從另一個時間算的，結果會隨著執行測試的日期改變。會把時間快轉超過一小時的測試還要傳 `expiresAt`，否則種子裝置中途就閒置過期，後面的請求回 401。
+- **種子資料的時間要跟著測試的時鐘。** `seedHuman()` 的時間預設從真實時間起算（管理員預設有第二因子，回傳的 `totpSecret` 配合 `totpCode()` 可以算出代碼；`authAt` 預設是建立的時間）；測試把 `now` 固定在別的時間點時要傳 `at`，否則裝置的絕對期限是從另一個時間算的，結果會隨著執行測試的日期改變。會把時間快轉超過一小時的測試還要傳 `expiresAt`，否則種子裝置中途就閒置過期，後面的請求回 401。
 
 - **同時到達的請求要用不同的值才測得到一次性。** 同時用同一條邀請的 20 個請求各用不同的帳號：帳號相同的話，後到的會先撞到「帳號重複」，測到的是唯一約束，不是邀請只能用一次。
 - **「全部回應相同」要有一個不同的對照組。** 過期、已取消、已用過的邀請回應相同的測試，在同一個時間點先確認一條有效的邀請看得到；否則「相同」可能只是因為所有邀請都失效了。
 - **期限的測試要讓另一個期限不成立。** 「91 天前建立的裝置回 401」把閒置期限設成還有 29 天，401 才一定是絕對期限造成的；另外有一台 89 天前建立的當對照組。
+- **「擋掉 UPDATE 與 DELETE」要把每一種改寫的寫法都試過。** 只測 `UPDATE` 與 `DELETE` 的時候，兩個觸發器看起來就夠了。多試了 `INSERT OR REPLACE` 才發現它會先刪再寫，而且不觸發 `DELETE` 的觸發器。
+- **「這組憑證什麼都不能做」要列舉，不要挑幾條。** 只通過密碼的登入那一條把 app 註冊的每一條路由都打一次，並用「不帶 Token 也不回 401」分出公開的路由。之後新增的路由自動被檢查到。
+- **搜尋「找不到秘密」的測試要先確認收集到了秘密、也找得到該在的東西。** 那一條先斷言收集到 30 個以上，最後用成員 ID 當對照組；否則一個空的清單也會通過。
+- **同時送出的登入要用不同的 IP。** 同一個 IP 同時登入 10 次會先撞到每個 IP 的登入上限，拿不到 Token 的請求回的是 401，看起來像是別的問題。
 - **改到狀態的敘述要測重複送出。** 登出同一台裝置兩次的測試抓到過一個錯：稽核紀錄的條件寫成「這一台已經登出了」，重複的請求也符合，多寫了一筆。
 
 升級機制的測試用環境變數 `TEST_MIGRATIONS_DIR` 把升級檔資料夾指到暫存資料夾（只有 `test/fixtures/test-server.js` 認得這個變數），不會在正式的 `migrations/` 裡留下測試檔。

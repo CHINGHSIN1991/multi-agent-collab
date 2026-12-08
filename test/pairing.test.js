@@ -60,7 +60,7 @@ test('驗收：兩台裝置完成配對，新裝置拿到自己的裝置登入',
   // 3. 新裝置領取：拿到自己的裝置登入，身分是確認的那個人。
   const claimed = await claim(started.body.pairId);
   assert.equal(claimed.status, 200);
-  assert.deepEqual(Object.keys(claimed.body).sort(), ['absoluteExpiresAt', 'expiresAt', 'member', 'mustChangeCredentials', 'status', 'token']);
+  assert.deepEqual(Object.keys(claimed.body).sort(), ['absoluteExpiresAt', 'expiresAt', 'member', 'mustChangeCredentials', 'status', 'token', 'totpRequired']);
   assert.equal(claimed.body.status, 'confirmed');
   assert.match(claimed.body.token, /^dv_[A-Za-z0-9_-]{43}$/);
   assert.notEqual(claimed.body.token, alice.token);
@@ -273,6 +273,6 @@ test('同時存在的配對有上限：每個 IP 3 筆，全站另有上限；�
   assert.equal((await db.get('SELECT count(*) AS n FROM pair_codes')).n, 1);
 });
 
-test('預設的上限：每個 IP 3 筆、全站 200 筆、5 分鐘、每位成員 5 次錯誤', () => {
-  assert.deepEqual({ ...PAIRING }, { ttlMs: 300_000, perIp: 3, global: 200, confirmFails: 5, confirmWindowMs: 300_000 });
+test('預設的上限：每個 IP 3 筆、全站 200 筆、5 分鐘、每位成員 5 次錯誤、確認前 15 分鐘內要驗證過', () => {
+  assert.deepEqual({ ...PAIRING }, { ttlMs: 300_000, perIp: 3, global: 200, confirmFails: 5, confirmWindowMs: 300_000, confirmReauthMinutes: 15 });
 });

@@ -1,5 +1,5 @@
-// 帳號密碼登入。邀請在 invites.js，配對在 pairing.js，發裝置登入在 devices.js；救援在 Day 7。
-import { auditStatement } from '../audit.js';
+// 帳號密碼登入。邀請在 invites.js，配對在 pairing.js，救援在 rescue.js，第二因子在 totp.js，發裝置登入在 devices.js。
+import { auditStatement, ifDeviceExists } from '../audit.js';
 import { errorResponse, ApiError } from '../errors.js';
 import { readJson } from '../http.js';
 import { deviceLabel, deviceLifetime, issueDeviceStatements, loginResponse, prepareDevice } from './devices.js';
@@ -50,7 +50,8 @@ export function register(app, deps) {
 
     // 3. 驗密碼。帳號不存在時也算一次雜湊，回應時間才和帳號存在時相近。
     const row = await db.get(
-      `SELECT c.participant_id, c.pwd_hash, p.kind, p.status, p.name, p.is_admin
+      `SELECT c.participant_id, c.pwd_hash, p.kind, p.status, p.name, p.is_admin,
+              (SELECT 1 FROM totp t WHERE t.participant_id = p.id AND t.enabled_at IS NOT NULL) AS totp_enabled
          FROM credentials c JOIN participants p ON p.id = c.participant_id
         WHERE c.username = ?`,
       [username],
@@ -79,7 +80,10 @@ export function register(app, deps) {
         if (!(err instanceof HasherBusyError)) logger.error('[login] cannot rehash the password', err);
       }
     }
-    const device = await prepareDevice({ t, lifetime, label: deviceLabel(c.req.header('User-Agent')) });
+    // 啟用了第二因子的人：密碼對了只是第一步。發出去的登入標記成「還在等第二因子」，
+    // 在 POST /api/auth/totp 通過之前，它除了送代碼與登出以外什麼都不能做（credentials.js 的 sessionGate），十分鐘沒完成就失效。
+    const totpPending = row.totp_enabled === 1;
+    const device = await prepareDevice({ t, lifetime, label: deviceLabel(c.req.header('User-Agent')), totpPending });
     const results = await db.batch([
       // 裝置放第一個：它的 changes 用來確認真的建立了。成員在驗完密碼之後才被停用的話，這裡建不出來。
       ...issueDeviceStatements(device, { participantId: row.participant_id, ip, via: 'password' }),
@@ -94,7 +98,10 @@ export function register(app, deps) {
             },
           ]
         : []),
-      auditStatement('login.ok', { at: t, actorId: row.participant_id, target: username, ip, result: 'ok', detail: `device ${device.deviceId}`, ifDevice: device.deviceId }),
+      // 還在等第二因子的不算登入成功：login.ok 等通過第二因子時才寫（totp.js）。這裡記的是「密碼那一步過了」。
+      totpPending
+        ? auditStatement('totp.verify', { at: t, actorId: row.participant_id, target: device.deviceId, ip, result: 'ok', detail: 'password accepted, second factor pending' }, ifDeviceExists(device.deviceId))
+        : auditStatement('login.ok', { at: t, actorId: row.participant_id, target: username, ip, result: 'ok', detail: `device ${device.deviceId}` }, ifDeviceExists(device.deviceId)),
     ]);
     if (results[0].changes !== 1) {
       // 和第 3 步的「帳號被停用」是同一件事，只是發生在驗完密碼之後：一樣留一筆失敗的紀錄。

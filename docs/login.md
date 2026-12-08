@@ -83,7 +83,7 @@ curl -X POST localhost:3000/api/auth/password \
 
 | 情況 | 回應 |
 |---|---|
-| 成功 | 200 `{ token, expiresAt, absoluteExpiresAt, member: { id, name, isAdmin }, mustChangeCredentials }` |
+| 成功 | 200 `{ token, expiresAt, absoluteExpiresAt, member: { id, name, isAdmin }, mustChangeCredentials, totpRequired }`。`totpRequired` 是 `true` 時這組登入還不能用，要先送第二因子的代碼，見 [two-factor.md](two-factor.md) |
 | 少了欄位、型別不對、不是 JSON | 400。不算一次登入嘗試 |
 | 密碼錯、帳號不存在、帳號被停用 | 401 `INVALID_CREDENTIALS`，訊息固定是 `Incorrect username or password`。帳號在驗完密碼之後才被停用也一樣：照失敗算，節流的計數不歸零，寫一筆 `login.fail` |
 | 這組帳號＋IP 還在等待，或這個 IP 超過上限 | 429 `TOO_MANY_ATTEMPTS`，帶 `Retry-After` |
@@ -190,31 +190,22 @@ curl -X POST localhost:3000/api/setup/first-admin \
 - 用 `admin` 登入後，回應的 `mustChangeCredentials` 是 `true`。改掉帳號與密碼之前，只能呼叫 `GET /api/me` 與 `POST /api/me/credentials`，其他的 API 一律回 403 `MUST_CHANGE_CREDENTIALS`。這是一個掛在認證之後的中介層，和認證一樣是預設拒絕，之後新增的路由不用另外記得擋。
 - 「還沒改過」的判斷方式是帳號還叫 `admin`。`admin` 是保留帳號，改帳密時必須換掉，所以不需要另外一個欄位記這件事。
 
-`POST /api/me/credentials`，本文是 `{ currentPassword, username, password }`：
+`POST /api/me/credentials`，本文是 `{ currentPassword, username, password }`。剛用救援連結登入的人可以不帶 `currentPassword`（見 [recovery.md](recovery.md)）。一般的改密碼是 `PUT /api/me/password`。
 
 | 情況 | 回應 |
 |---|---|
 | 成功 | 200 `{ ok: true, username }`。用初始密碼登入的其他裝置全部登出，只留送出請求的這一台 |
 | 新帳號是 `admin` | 400 `USERNAME_RESERVED`。帳號與密碼要一起改，只改密碼的話帳號仍然是所有人都猜得到的 `admin` |
 | 新密碼不合規則，或和現在的相同 | 400 `WEAK_PASSWORD`，`reason` 是 `too_short`、`too_long`、`common`、`same_as_username` 或 `unchanged` |
-| 現在的密碼不對 | 403 `WRONG_PASSWORD`。不是 401：401 會讓用戶端以為登入失效了 |
+| 現在的密碼不對 | 403 `WRONG_PASSWORD`。不是 401：401 會讓用戶端以為登入失效了。連錯 5 次之後開始要等（429），和改密碼、重新驗證共用同一個計數，見 [recovery.md](recovery.md) |
 | 新帳號已經有人用 | 409 `USERNAME_TAKEN` |
 | 呼叫的人不是還在用初始帳號 | 409 `NOT_REQUIRED` |
 
 ## 稽核紀錄
 
-登入成功與失敗、建立第一位管理員、改掉初始帳密，都寫進 `audit_log`：
-
-| 事件 | 什麼時候 | `target` | `detail` |
-|---|---|---|---|
-| `login.ok` | 登入成功 | 帳號 | `device <裝置 ID>` |
-| `device.new` | 發了一台新的裝置登入（密碼、邀請、配對都會寫，見 [devices.md](devices.md)） | 裝置 ID | `via password` |
-| `login.fail` | 密碼被驗過而且失敗，或輸入不可能是對的 | 帳號；帳號不存在時是 `NULL` | `wrong_password`、`no_such_account`、`account_disabled`、`malformed` |
-| `setup.first_admin` | 用設定碼建立了管理員 | 成員 ID | |
-| `setup.admin_from_env` | 用 `ADMIN_PASSWORD` 建立了初始帳號 | 成員 ID | |
-| `password.change` | 改掉了初始帳密 | 新帳號 | |
+登入成功與失敗、建立第一位管理員、改掉初始帳密，都寫進 `audit_log`。事件清單、寫入的規則與查詢的 API 見 [audit.md](audit.md)。和登入有關的幾點：
 
 - 不存在的「帳號」不記下來。有人會把密碼打在帳號欄，而一組密碼的格式很可能剛好也是合法的帳號。代價是從稽核紀錄看不出攻擊者試了哪些不存在的帳號，只看得到來源 IP 與次數。
-- `detail` 分得出「帳號不存在」與「密碼錯」，回應分不出。目前沒有任何 API 讀得到這張表；查詢的 API 在 Day 7，只給管理員。
+- `detail` 分得出「帳號不存在」與「密碼錯」，回應分不出。讀得到這張表的只有管理員（`GET /api/admin/audit`）。
 - 被節流擋下的嘗試（429）不寫稽核紀錄，否則未登入的人可以無限制地寫入這張表。
 - 成功的那幾筆和它記錄的事在同一個交易裡。

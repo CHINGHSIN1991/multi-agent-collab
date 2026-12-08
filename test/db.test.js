@@ -377,9 +377,11 @@ const TABLES = [
   'projects',
   'rescue_links',
   'schema_migrations',
+  'totp',
+  'totp_backup_codes',
 ];
 
-test('schema.sql：計畫列的 13 張表加上 account_notices 都在，而且全部是 STRICT', async () => {
+test('schema.sql：計畫列的 13 張表加上後來新增的（通知、第二因子）都在，而且全部是 STRICT', async () => {
   const db = await createTestDb();
   const rows = await db.all("SELECT name, strict FROM pragma_table_list WHERE schema = 'main' AND type = 'table' AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\' ORDER BY name");
   assert.deepEqual(rows.map((r) => r.name), TABLES);

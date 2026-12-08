@@ -218,7 +218,7 @@ footer { border-top: 1px solid var(--line); padding: 1.5rem 1rem; text-align: ce
   </section>
   <article id="threat-model">
     <h2 class="doc-title">威脅模型</h2>
-    <nav class="toc" aria-label="威脅模型的章節"><ul><li><a href="#tm-1">1. 參與者</a></li><li><a href="#tm-6">2. 資產</a></li><li><a href="#tm-10">3. 資料流圖</a></li><li><a href="#tm-16">4. STRIDE</a></li><li><a href="#tm-33">5. 與 SECURITY-REVIEW 的對照</a></li><li><a href="#tm-53">6. 管理員帳號被盜之後，攻擊者最遠能走到哪裡</a></li><li><a href="#tm-68">7. 資產導向與攻擊者導向的比較</a></li><li><a href="#tm-79">8. 明確不防護的事</a></li><li><a href="#tm-82">9. 之後怎麼用這份文件</a></li></ul></nav>
+    <nav class="toc" aria-label="威脅模型的章節"><ul><li><a href="#tm-1">1. 參與者</a></li><li><a href="#tm-6">2. 資產</a></li><li><a href="#tm-10">3. 資料流圖</a></li><li><a href="#tm-16">4. STRIDE</a></li><li><a href="#tm-33">5. 與 SECURITY-REVIEW 的對照</a></li><li><a href="#tm-57">6. 管理員帳號被盜之後，攻擊者最遠能走到哪裡</a></li><li><a href="#tm-72">7. 資產導向與攻擊者導向的比較</a></li><li><a href="#tm-83">8. 明確不防護的事</a></li><li><a href="#tm-86">9. 之後怎麼用這份文件</a></li></ul></nav>
     <ul><li>版本：Day 1 初版（2026-11-26）。Day 22 會針對 AI 端重畫一次。</li><li>對象：依 <a href="../SPEC.md">SPEC.md</a> 重寫的 Aigile-Switch，範圍是 Node＋SQLite（見 <a href="../plan/README.md">plan/README.md</a>）。Postgres、Cloudflare Workers、Supabase 不在這一版。</li><li>依據標示分三種。寫「已對程式」的是這次讀過 <code>../aigile-oss</code> 原始碼確認的。「威脅」一欄裡關於程式行為的敘述（例如 setup 腳本會自動覆蓋自己、Codex 喚醒時開網路）若帶有 S-xx 編號，是引自 SECURITY-REVIEW，這次沒有重讀。其餘都是僅依 SPEC。「目前 SPEC 怎麼處理」一欄只引用 SPEC 的文字。</li><li>這份文件描述的是 SPEC 目前的設計（也就是重寫前的狀態），不是重寫後的結果。「夠不夠」是之後每天要改什麼的依據。</li></ul>
 <h3 id="tm-1">1. 參與者</h3>
 
@@ -409,7 +409,7 @@ footer { border-top: 1px solid var(--line); padding: 1.5rem 1rem; text-align: ce
 <tr><th scope="row"><span class="tag tag-s">S-03</span> 純文件技能不經審核</th><td>B3 提升權限、B4 竄改</td><td>跨兩條邊界：送達是 B3，生效是 B4</td></tr>
 <tr><th scope="row"><span class="tag tag-s">S-04</span> 提示注入只有建議性防護</th><td>B4 的冒用身分、竄改、資訊洩漏、提升權限；B5 的阻斷服務、提升權限</td><td>這一項太大，Day 22 要拆開</td></tr>
 <tr><th scope="row"><span class="tag tag-s">S-05</span> Token 在 localStorage、CSP 放行 cdnjs</th><td>B1 資訊洩漏</td><td></td></tr>
-<tr><th scope="row"><span class="tag tag-s">S-06</span> 憑證沒有壽命上限、沒有第二因子</th><td>B1 冒用身分</td><td></td></tr>
+<tr><th scope="row"><span class="tag tag-s">S-06</span> 憑證沒有壽命上限、沒有第二因子</th><td>B1 冒用身分</td><td>已處理：兩個期限、敏感操作重新驗證、TOTP（5.4）</td></tr>
 <tr><th scope="row"><span class="tag tag-s">S-07</span> 鎖定機制可被濫用</th><td>B1 阻斷服務</td><td></td></tr>
 <tr><th scope="row"><span class="tag tag-s">S-08</span> 接入連結用 GET 換發 Token</th><td>B1 冒用身分、B1 資訊洩漏、B3 資訊洩漏</td><td></td></tr>
 <tr><th scope="row"><span class="tag tag-s">S-09</span> PBKDF2 次數偏低</th><td>B2 資訊洩漏</td><td></td></tr>
@@ -418,7 +418,7 @@ footer { border-top: 1px solid var(--line); padding: 1.5rem 1rem; text-align: ce
 <tr><th scope="row"><span class="tag tag-s">S-12</span> 沒有要求 HTTPS</th><td>B1 竄改、B3 竄改、B3 資訊洩漏</td><td></td></tr>
 <tr><th scope="row"><span class="tag tag-s">S-13</span> 限流只算已登入、連線可被佔滿</th><td>B1 阻斷服務、B2 阻斷服務</td><td></td></tr>
 <tr><th scope="row"><span class="tag tag-s">S-14</span> 本機 Token 檔權限</th><td>B5 冒用身分、B5 資訊洩漏</td><td>需要 B5 才放得進去；只畫四條邊界時這項沒有位置</td></tr>
-<tr><th scope="row"><span class="tag tag-s">S-15</span> 沒有稽核紀錄</th><td>B1 否認、B2 否認</td><td></td></tr>
+<tr><th scope="row"><span class="tag tag-s">S-15</span> 沒有稽核紀錄</th><td>B1 否認、B2 否認</td><td>B1 已處理：只增不改的稽核紀錄與查詢。B2（拿得到資料庫檔的人）仍然不防護（5.4、第 8 節）</td></tr>
 <tr><th scope="row"><span class="tag tag-s">S-16</span> 上傳檔案是未標記的注入來源</th><td>B4 竄改、B4 資訊洩漏</td><td></td></tr>
 <tr><th scope="row"><span class="tag tag-s">S-17</span> 備份明文</th><td>B2 資訊洩漏</td><td></td></tr>
 <tr><th scope="row"><span class="tag tag-s">S-18</span> 文件對檔案可見範圍的說法矛盾</th><td>不是威脅</td><td>是文件不一致。相關的格子是 B1 資訊洩漏（附件要套專案隔離）</td></tr>
@@ -452,9 +452,13 @@ footer { border-top: 1px solid var(--line); padding: 1.5rem 1rem; text-align: ce
 </tbody></table></div>
 <p>這是攻擊者佔滿全站上限時的數字；他的代碼是伺服器亂數產生的，自己選不了，所以沒辦法專挑容易被打錯的。命中之後受害者看到的是攻擊者那台裝置的瀏覽器、IP 與發起時間，還要再按一次確認才會綁定。代價是可用性：佔滿 200 筆的人可以讓其他人暫時不能發起配對（帳號密碼登入不受影響）。</p>
 <p><strong>配對的釣魚。</strong> 攻擊者自己發起配對，再騙受害者替他輸入代碼。這是裝置授權流程（RFC 8628 §5.4）共通的弱點，改成反向流程擋掉了暴力猜測，卻擋不掉這一條。能做的只有：API 保證綁定之前一定先回傳新裝置的資訊（沒有先取得資訊的用戶端拿不到綁定要帶的 <code>id</code>）、每次新裝置登入留一筆通知給本人（新登入的那一台自己不能把它標為已讀）、可以從裝置清單登出那一台；確認之後、對方領取之前登出任何一台裝置，那筆配對就作廢。列入第 8 節。</p>
-<p><strong>用配對延長被偷的登入（<span class="tag tag-s">S-06</span> 還沒完全關掉）。</strong> 裝置登入有了 90 天的絕對期限，但確認配對只要求「已登入」。偷到 Token 的人可以自己發起配對、用偷來的 Token 確認、領取一台新的裝置，絕對期限從頭算起，而且可以一直重複。目前只有偵測：每次都有 <code>device.new</code> 的稽核紀錄與給本人的通知。要擋住就要在確認配對時要求近期重新驗證密碼（或第二因子），和 Day 7 的 <code>requireRecentAuth</code> 一起做。</p>
-<p><strong><span class="tag tag-g">G-1</span> 的決定。</strong> 「重設登入」沒有做。<code>invites.participant_id</code>（綁定既有成員的邀請）這個欄位還在，但沒有任何 API 會建立這種邀請，<code>POST /api/auth/invite</code> 遇到它一律當成無效。在有管理員碰不到的管道之前，替別人發一條能登入成他的連結，就是把每位成員的身分交給管理員。失去所有裝置又忘記密碼的成員目前沒有自助的復原方式；Day 7 的主機救援只給管理員。要做的話放在 Day 11（成員管理），條件不變：管理員近期重新驗證、寫稽核紀錄、留通知給本人，而且通知要在被重設的人下次登入時看得到。</p>
-<h3 id="tm-53">6. 管理員帳號被盜之後，攻擊者最遠能走到哪裡</h3>
+<p><strong>用配對延長被偷的登入（已關掉）。</strong> 裝置登入有 90 天的絕對期限，但配對會發出一台重新起算的新裝置。確認配對現在要求這台裝置在 15 分鐘內驗證過密碼或第二因子，配對來的裝置本身不算驗證過。只偷到 Token 的人延續不下去；同時知道密碼（或有第二因子）的人做得到，但他本來就能直接登入。</p>
+<p><strong>第二因子與重新驗證（<span class="tag tag-s">S-06</span>）。</strong> 管理員的密碼外洩時，沒有第二因子的話對方直接就是管理員。現在：</p>
+<ul><li>TOTP（<a href="two-factor.md">two-factor.md</a>）。啟用之後，密碼只是第一步；只通過密碼的登入除了送代碼與登出以外什麼都不能做，十分鐘後失效。同一組代碼不能用兩次，連錯 5 次開始要等。</li><li>管理員沒有啟用第二因子就不能發邀請。之後的成員管理（停用成員、轉交管理員）要套用同一個檢查。</li><li>敏感操作要求最近幾分鐘內驗證過（<a href="recovery.md">recovery.md</a>）。<strong>啟用了第二因子的人，密碼不算驗證</strong>：否則偷到裝置登入又知道密碼的人，可以用密碼把第二因子關掉。</li><li>剩下的風險：TOTP 防不了即時釣魚；<code>totp.secret</code> 以可還原的形式存在資料庫，拿得到資料庫檔的人算得出每個人的代碼（<span class="tag tag-a">A-06</span> 的範圍變大了）；啟用第二因子不會登出已經登入的裝置。</li></ul>
+<p><strong>復原路徑。</strong> 復原流程是認證最弱的一環。這裡只有一條：主機上的腳本替管理員產生一次性連結，會略過第二因子。它的安全性等於主機的權限——能執行它的人本來就能直接改資料庫，所以沒有增加新的攻擊面，但也表示主機被入侵等於管理員被冒用（第 8 節原本就不防護這一層）。用了一定留下 <code>rescue.create</code>、<code>rescue.use</code> 與給本人的通知。沒有任何 API 能產生救援連結，也沒有給一般成員的自助復原。</p>
+<p><strong>稽核紀錄（<span class="tag tag-s">S-15</span>）。</strong> 認證事件與憑證的變動都寫進 <code>audit_log</code>，和它記錄的事在同一個交易裡。表上的觸發器擋掉 <code>UPDATE</code>、<code>DELETE</code> 與 <code>REPLACE</code>，所以經由這個程式的任何一條路（包括注入與之後新增的功能）都改不了既有的紀錄；內容經過檢查，不會有憑證的原文（<a href="audit.md">audit.md</a>）。B2 的那一格沒有變：稽核紀錄和資料在同一個資料庫檔，拿得到檔案的人可以改。</p>
+<p><strong><span class="tag tag-g">G-1</span> 的決定。</strong> 「重設登入」沒有做。<code>invites.participant_id</code>（綁定既有成員的邀請）這個欄位還在，但沒有任何 API 會建立這種邀請，<code>POST /api/auth/invite</code> 遇到它一律當成無效。在有管理員碰不到的管道之前，替別人發一條能登入成他的連結，就是把每位成員的身分交給管理員。失去所有裝置又忘記密碼的成員目前沒有自助的復原方式；主機救援只給管理員（<a href="recovery.md">recovery.md</a>）。要做的話放在 Day 11（成員管理），條件不變：管理員近期重新驗證、寫稽核紀錄、留通知給本人，而且通知要在被重設的人下次登入時看得到。</p>
+<h3 id="tm-57">6. 管理員帳號被盜之後，攻擊者最遠能走到哪裡</h3>
 
 <figure id="fig-chain" class="fig">
   <div class="fig-body"><ol class="chain">
@@ -509,8 +513,8 @@ footer { border-top: 1px solid var(--line); padding: 1.5rem 1rem; text-align: ce
 <p><strong>走不到的地方：</strong></p>
 <ul><li>伺服器主機本身：改不了 <code>public/</code> 的腳本、讀不到資料庫檔、拿不到環境變數（第 5.3 節）。</li><li>既有的密碼雜湊與 Token 原文：備份不含，API 不回。</li><li>沒有 AI 在跑的成員的電腦：平台對它沒有任何通道。</li><li>整站覆寫：匯入只在空站可用（已對程式，<code>aigile-oss/src/backup.js:111</code>）。</li></ul>
 <p><strong>一句話版本：</strong> 管理員帳號被盜，攻擊者拿到平台上所有內容，能冒用任何人類，並能透過技能把指令或腳本送到每一台有 AI 在跑的成員電腦上，以該成員的身分執行；停在伺服器主機之外，以及沒有接 AI 的成員電腦之外。</p>
-<p>這決定了三件事的優先順序：管理員的第二因子與敏感操作重新驗證（<span class="tag tag-s">S-06</span>，Day 6、7）、重設登入不能讓管理員拿到連結（<span class="tag tag-g">G-1</span>）、所有技能都要審核且要主人允許（<span class="tag tag-s">S-03</span>，Day 27）。三項做完，第三步到第五步才斷得開。</p>
-<h3 id="tm-68">7. 資產導向與攻擊者導向的比較</h3>
+<p>這決定了三件事的優先順序：管理員的第二因子與敏感操作重新驗證（<span class="tag tag-s">S-06</span>，已做，見 5.4）、重設登入不能讓管理員拿到連結（<span class="tag tag-g">G-1</span>）、所有技能都要審核且要主人允許（<span class="tag tag-s">S-03</span>，Day 27）。三項做完，第三步到第五步才斷得開。</p>
+<h3 id="tm-72">7. 資產導向與攻擊者導向的比較</h3>
 
 <figure id="fig-compare" class="fig">
   <div class="fig-body"><div class="cmp">
@@ -534,7 +538,7 @@ footer { border-top: 1px solid var(--line); padding: 1.5rem 1rem; text-align: ce
 <ul><li>匿名訪客 → <span class="tag tag-s">S-01</span>、<span class="tag tag-s">S-07</span>、<span class="tag tag-s">S-11</span>、<span class="tag tag-s">S-13</span>。</li><li>一般成員 → <span class="tag tag-s">S-03</span>、<span class="tag tag-s">S-04</span>、<span class="tag tag-s">S-16</span>、<span class="tag tag-g">G-7</span>。</li><li>管理員（被盜）→ <span class="tag tag-g">G-1</span>，以及第 6 節那條鏈。</li><li>AI（被注入）→ <span class="tag tag-g">G-6</span>、<span class="tag tag-g">G-8</span>。</li></ul>
 <p>這個方向容易找到濫用正常功能的路徑，尤其是要串兩三步的。<span class="tag tag-g">G-1</span> 就是這樣找到的：重設登入是正常功能，單看它沒有問題，要站在「我已經是管理員，還想要什麼」的位置才會看出來。找不到的是 <span class="tag tag-s">S-09</span> 與 <span class="tag tag-s">S-17</span>：攻擊者不會從「雜湊次數」開始想。</p>
 <p><strong>結論：</strong> 兩種方法找到的東西重疊不到一半。之後每天寫濫用情境測試用攻擊者導向；Day 31 驗收時再用資產導向掃一次，確認每項資產的每個存放位置都有對應的測試。</p>
-<h3 id="tm-79">8. 明確不防護的事</h3>
+<h3 id="tm-83">8. 明確不防護的事</h3>
 <div class="table-wrap" tabindex="0" role="region" aria-label="不防護、理由、留下的界線"><table><thead><tr><th scope="col">不防護</th><th scope="col">理由</th><th scope="col">留下的界線</th></tr></thead><tbody>
 <tr><th scope="row">主機管理者是惡意的，或伺服器主機被完全入侵</th><td>他能讀寫資料庫、換掉程式、讀環境變數，應用程式層擋不住</td><td>例外：成員電腦不因此自動淪陷。Day 25 的離線簽章就是為了讓這條界線成立</td></tr>
 <tr><th scope="row">資料庫檔被直接改寫（<span class="tag tag-g">G-2</span>）</th><td>同上</td><td>資料庫外流（只讀）仍在防護範圍：<span class="tag tag-s">S-09</span>、<span class="tag tag-s">S-17</span></td></tr>
@@ -548,7 +552,7 @@ footer { border-top: 1px solid var(--line); padding: 1.5rem 1rem; text-align: ce
 <tr><th scope="row">成員被騙去確認攻擊者發起的配對</th><td>確認的人是已登入的本人，伺服器分不出他是不是被騙</td><td>確認之前一定顯示新裝置的瀏覽器、IP、發起時間；之後留通知給本人（新裝置自己標不掉），可以登出那一台；對方領取之前登出任何一台裝置，配對就作廢（5.4）</td></tr>
 <tr><th scope="row">實體接觸成員的裝置、瀏覽器擴充功能讀走 Token</th><td>超出 Web 應用能處理的範圍</td><td>靠憑證的壽命上限縮短影響時間（<span class="tag tag-s">S-06</span>）：裝置登入閒置 30 天或滿 90 天失效</td></tr>
 </tbody></table></div>
-<h3 id="tm-82">9. 之後怎麼用這份文件</h3>
+<h3 id="tm-86">9. 之後怎麼用這份文件</h3>
 <ul><li>每天開始前，找當天的功能落在哪條邊界，把那條邊界「不夠」的格子當成當天的濫用情境測試來源。</li><li><span class="tag tag-g">G-1</span> 到 <span class="tag tag-g">G-8</span> 還沒排進每日計畫。第 5.2 節有建議的日子，做到那天時自己加進去。</li><li>Day 22 重畫時只動 B3、B4、B5。到時 B4 應該拆成「訊息與卡片」「檔案」「技能」「工作記憶」四個來源分別填表。</li></ul>
   </article>
   <article id="abuse-cases">
@@ -589,7 +593,7 @@ footer { border-top: 1px solid var(--line); padding: 1.5rem 1rem; text-align: ce
 <p><strong><span class="tag tag-a">A-02</span></strong> 未登入的人沒有任何端點可以送配對的顯示碼：輸入代碼的 <code>POST /api/devices/pair/confirm</code> 要登入。已登入的人連續輸入錯的代碼，被限制的只有他自己，別人的配對仍然可用。未登入的人大量發起配對時，每個 IP 與全站的數量上限擋下多出來的。對某帳號連續打錯密碼後，帳號的主人從另一個 IP 用正確密碼仍然登得進去。</p>
 <p><strong><span class="tag tag-a">A-03</span></strong> 每一條路徑都回 404，而且回應的內容、狀態碼與「這個 ID 根本不存在」時相同，不能從差異推出卡片存在。搜尋結果不含專案 B 的任何一筆。</p>
 <p><strong><span class="tag tag-a">A-04</span></strong> 改別人的卡回 403 <code>NOT_CARD_OWNER</code>；建卡指定別人回 403 <code>ASSIGN_OTHERS</code>；自己完成的卡自己驗證回 403 <code>SELF_VERIFY</code>。三者都不改變卡片的 <code>version</code>。</p>
-<p><strong><span class="tag tag-a">A-05</span></strong> 重設登入要求管理員在近期重新驗證過身分，沒有就拒絕。每次重設都寫入稽核紀錄，並留一則安全通知給被重設的成員，他下次登入時看得到。管理員直接對決策卡 <code>decide</code> 回 403 <code>NOT_DECIDER</code>。這三項擋不住管理員用連結冒用成員，只讓這件事事後查得到。要真的擋住，連結必須走管理員碰不到的管道，而 SPEC 沒有這種管道。目前的決定是不做重設登入（見 <a href="#threat-model">threat-model.md</a> 的 5.4）：沒有任何 API 會發出綁定既有成員的邀請，直接寫進資料庫的這種邀請也用不了（<code>test/invites.test.js</code>）。之後要做時，這一條的前三項斷言都要成立。</p>
+<p><strong><span class="tag tag-a">A-05</span></strong> 重設登入要求管理員在近期重新驗證過身分，沒有就拒絕。每次重設都寫入稽核紀錄，並留一則安全通知給被重設的成員，他下次登入時看得到。管理員直接對決策卡 <code>decide</code> 回 403 <code>NOT_DECIDER</code>。這三項擋不住管理員用連結冒用成員，只讓這件事事後查得到。要真的擋住，連結必須走管理員碰不到的管道，而 SPEC 沒有這種管道。目前的決定是不做重設登入（見 <a href="#threat-model">threat-model.md</a> 的 5.4）：沒有任何 API 會發出綁定既有成員的邀請，直接寫進資料庫的這種邀請也用不了（<code>test/invites.test.js</code>）。之後要做時，這一條的前三項斷言都要成立。 稽核紀錄只增不改、管理員查得到（<code>GET /api/admin/audit</code>），管理員的敏感操作要求第二因子，所以「盜用管理員帳號」本身也比只知道密碼難。</p>
 <p><strong><span class="tag tag-a">A-06</span></strong> 密碼雜湊的格式帶有演算法與參數，參數不低於當時的設定值（測試讀設定值比對，不寫死數字）。用資料庫裡的 Token 雜湊簽出來的門鈴，watcher 仍會用自己的 Token 向伺服器確認，沒有待處理事項就不叫醒 AI。</p>
 <p><strong><span class="tag tag-a">A-07</span></strong> 腳本內容與簽章不符時，setup 拒絕執行並保留原檔，不自動下載覆蓋。平台網址不是本機位址又是 <code>http://</code> 時，腳本拒絕連線。有新版時只通知所屬人類，不自行更新。</p>
 <p><strong><span class="tag tag-a">A-08</span></strong> 對接入連結發 GET（含 HEAD）不換發 Token，原本的 Token 仍然有效。換發只接受 POST，代碼放在請求本文；同一個代碼用第二次回 410。</p>

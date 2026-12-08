@@ -36,10 +36,14 @@ test('全新的資料庫：執行 schema.sql，升級檔只標為已套用、不
 // 升級檔出現之前的 schema.sql，原樣留著。舊的站就是從這個結構一路套用 migrations/ 升上來的。
 const BASELINE_SCHEMA = readFileSync(new URL('./fixtures/schema-baseline.sql', import.meta.url), 'utf8');
 
-/** 資料庫的結構：每個物件的 SQL，去掉註解、把連續的空白併成一個。註解與排版不同不算結構不同。 */
+/**
+ * 資料庫的結構：每個物件的 SQL，去掉註解、把連續的空白併成一個、拿掉逗號與括號旁邊的空白。註解與排版不同不算結構不同。
+ * 逗號與括號旁邊的空白要拿掉，是因為 ALTER TABLE ADD COLUMN 之後 SQLite 存的文字是「原文＋換行＋, 新欄位)」，
+ * 和手寫在 schema.sql 裡的排版不會一樣。
+ */
 async function structure(db) {
   const rows = await db.all("SELECT type, name, tbl_name, sql FROM sqlite_master WHERE name NOT LIKE 'sqlite\\_%' ESCAPE '\\' ORDER BY type, name");
-  return rows.map((r) => ({ type: r.type, name: r.name, table: r.tbl_name, sql: (r.sql ?? '').replace(/--[^\n]*/g, '').replace(/\s+/g, ' ').trim() }));
+  return rows.map((r) => ({ type: r.type, name: r.name, table: r.tbl_name, sql: (r.sql ?? '').replace(/--[^\n]*/g, '').replace(/\s+/g, ' ').replace(/ ?([,()]) ?/g, '$1').trim() }));
 }
 
 test('舊的結構套用全部升級檔之後，和全新的站執行 schema.sql 得到的結構相同', async () => {

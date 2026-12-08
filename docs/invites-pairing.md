@@ -15,12 +15,14 @@
 
 | API | 需要登入 | 說明 |
 |---|---|---|
-| `POST /api/invites` | 管理員 | 建立。本文 `{ name, role?, projects?, expiresIn? }`，回 201 `{ id, code, path, name, role, projects, expiresAt }` |
+| `POST /api/invites` | 有第二因子的管理員 | 建立。本文 `{ name, role?, projects?, expiresIn? }`，回 201 `{ id, code, path, name, role, projects, expiresAt }` |
 | `GET /api/invites` | 管理員 | 最新的 200 筆與各自的狀態（`pending`、`used`、`cancelled`、`expired`）。不含邀請碼與雜湊 |
-| `POST /api/invites/:id/regenerate` | 管理員 | 換一組新的邀請碼，舊的立刻失效。本文 `{ expiresIn? }`，可以完全不帶本文 |
+| `POST /api/invites/:id/regenerate` | 有第二因子的管理員 | 換一組新的邀請碼，舊的立刻失效。本文 `{ expiresIn? }`，可以完全不帶本文 |
 | `POST /api/invites/:id/cancel` | 管理員 | 取消。不帶本文 |
 | `POST /api/auth/invite/peek` | 否 | 本文 `{ code }`，回 `{ valid: true, name }` 或 `{ valid: false }` |
 | `POST /api/auth/invite` | 否 | 本文 `{ code, username, password }`，建立成員並登入，回 201 |
+
+建立與重新產生會發出「能變成一位新成員」的憑證，所以管理員要先啟用第二因子，否則回 403 `TOTP_SETUP_REQUIRED`。列出與取消不用。
 
 ### 邀請碼
 
@@ -151,7 +153,7 @@ SPEC 的流程是已登入的裝置產生 6 位數、新裝置輸入。「猜代
 確認分兩段，用同一個端點：
 
 1. 只帶 `code`：回 `{ id, confirmed: false, device: { label, ip, startedAt }, expiresAt }`，什麼都不改。
-2. 帶 `code` 與第一段回傳的 `id`：綁定，回 `{ id, confirmed: true }`。
+2. 帶 `code` 與第一段回傳的 `id`：綁定，回 `{ id, confirmed: true }`。這一步要在 15 分鐘內重新驗證過（[recovery.md](recovery.md)）。
 
 綁定的 `UPDATE` 條件同時要求 `id` 與 `code` 都對得上、還沒被確認、還沒過期。`id` 只能從第一段拿到，所以**沒有先取得新裝置資訊的用戶端沒辦法綁定**，綁定的也一定是使用者看過資訊的那一筆。一筆配對只能被確認一次。
 
@@ -190,7 +192,7 @@ SPEC 的流程是已登入的裝置產生 6 位數、新裝置輸入。「猜代
 
 **釣魚。** 攻擊者自己發起配對，再騙受害者替他輸入代碼（「幫我輸入一下這個代碼」）。暴力猜測擋住了，這一條擋不住。防護只有確認畫面：API 保證綁定之前一定先回傳新裝置的瀏覽器、IP、發起時間。受害者看了還是按確認的話，攻擊者就拿到他的身分。這是已知的剩餘風險，寫在 [threat-model.md](threat-model.md) 第 8 節。事後的補救是通知：新裝置登入會留一筆通知給本人，裡面有裝置 ID，可以直接登出。
 
-**用配對延長自己的登入。** 已經拿著一組有效 Token 的人（包括偷到 Token 的人）可以自己發起、自己確認、自己領取，換到一台從現在起算 90 天的新裝置。確認只要求「已登入」，沒有要求重新輸入密碼。每次都會留下 `device.new` 的稽核紀錄與通知，但絕對期限因此不是真正的上限。見 [devices.md](devices.md) 與 [known-limitations.md](known-limitations.md)。
+**用配對延長被偷的登入。** 拿著一組有效 Token 的人可以自己發起配對、自己確認、自己領取，換到一台從現在起算 90 天的新裝置。所以確認（綁定那一步）要求這台裝置在 15 分鐘內驗證過密碼或第二因子，否則回 403 `REAUTH_REQUIRED`；只看資訊的那一步不用。配對來的裝置本身不算驗證過。規則見 [recovery.md](recovery.md)。
 
 **佔滿全站上限。** 換很多個 IP 把 200 筆佔滿，其他人 5 分鐘內不能發起配對，而且可以一直重複。這是可用性的問題，不影響已登入的裝置，帳號密碼登入也不受影響。見 [known-limitations.md](known-limitations.md)。
 

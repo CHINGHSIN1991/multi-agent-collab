@@ -8,6 +8,7 @@
   },
   "scripts": {
     "start": "node server.js",
+    "admin-rescue": "node scripts/admin-rescue.js",
     "test": "node --test \"test/**/*.test.js\""
   },
   "dependencies": {

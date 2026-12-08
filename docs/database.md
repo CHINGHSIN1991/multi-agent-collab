@@ -8,9 +8,9 @@
 |---|---|
 | [src/db.js](../src/db.js) | 轉接層的契約：介面的說明、參數檢查（`checkStatement`、`checkBatch`）、錯誤類別 `DbError`。不碰資料庫，不匯入 `node:` 模組 |
 | [node-db.js](../node-db.js) | Node 版的轉接層：`openDatabase(file)` 包裝 `node:sqlite`；`prepareDataDir()` 處理權限；`runScript()` 與 `setupDatabase()` 給升級機制用 |
-| [src/schema.sql](../src/schema.sql) | 最新的完整結構，目前 13 張表 |
+| [src/schema.sql](../src/schema.sql) | 最新的完整結構，目前 16 張表、三個觸發器 |
 | [src/migrations.js](../src/migrations.js) | `migrate()`：決定要建表還是套用升級檔。SQL 內容由外部傳入，自己不讀檔 |
-| [migrations/README.md](../migrations/README.md) | 升級檔的規則。目前有一個升級檔：`001_account_notices.sql` |
+| [migrations/README.md](../migrations/README.md) | 升級檔的規則。目前有兩個升級檔：`001_account_notices.sql`、`002_recovery_totp_audit.sql` |
 
 `node-db.js` 放在根目錄而不是 `src/`，理由見 [architecture.md](architecture.md) 的「換執行環境」：`src/` 不匯入 `node:` 模組。
 
@@ -83,7 +83,7 @@ await db.get('SELECT foreign_keys FROM pragma_foreign_keys');
 |---|---|
 | `PRAGMA foreign_keys = ON` | SQLite 的外鍵檢查是每條連線的設定，預設關閉 |
 | `PRAGMA journal_mode = WAL` | 讀取不擋寫入，寫入不擋讀取。記憶體資料庫沒有 WAL |
-| `PRAGMA busy_timeout = 5000` | 另一個程序正在寫入時等最多 5 秒，不立刻失敗。Day 7 的救援腳本會同時開這個檔案 |
+| `PRAGMA busy_timeout = 5000` | 另一個程序正在寫入時等最多 5 秒，不立刻失敗。救援腳本（`scripts/admin-rescue.js`）會在伺服器開著的時候同時開這個檔案 |
 
 WAL 模式下資料庫是三個檔案：`switch.db`、`switch.db-wal`、`switch.db-shm`。最近的寫入可能還在 `-wal` 裡，所以**備份不能只複製 `switch.db`**。伺服器正常關閉（SIGINT、SIGTERM）時會把 `-wal` 寫回主檔並刪掉它。備份功能在 Day 29。
 
@@ -131,6 +131,9 @@ WAL 模式下資料庫是三個檔案：`switch.db`、`switch.db-wal`、`switch.
 | `audit_log` | 沒有 | 新增 | SECURITY-REVIEW 的 S-15 |
 | `devices.expires_at` | 到期時間，使用中展延，沒有上限 | 閒置期限的終點；絕對期限另外從 `created_at` 算 | SECURITY-REVIEW 的 S-06。見 [devices.md](devices.md) |
 | `account_notices` | 有，沒有列出欄位 | `participant_id`、`at`、`kind`、`detail`（JSON）、`read_at` | 第一個升級檔 `001_account_notices.sql` 加的 |
+| `devices` | 有 | 多三欄：`auth_at`、`totp_pending`、`pwd_reset_until` | 第二個升級檔用 `ALTER TABLE ADD COLUMN` 加的。見 [recovery.md](recovery.md) |
+| `totp`、`totp_backup_codes` | 沒有 | 新增 | 第二因子。`totp.secret` 是唯一以可還原的形式存放的秘密，見 [two-factor.md](two-factor.md) |
+| `audit_log` 的觸發器 | 沒有 | `audit_log_no_update`、`audit_log_no_delete`、`audit_log_no_replace` | 只增不改，見 [audit.md](audit.md) |
 
 `participants` 目前只有到 Day 11 會用到的欄位。角色六題、頭像、待命時間、叫醒次數等到用到的那一天再用升級檔加上。
 

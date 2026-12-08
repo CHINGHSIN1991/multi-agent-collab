@@ -127,11 +127,7 @@ export function register(app, deps) {
         params: [id, username, pwdHash, t, id],
       },
       { sql: 'DELETE FROM app_settings WHERE key = ? AND EXISTS (SELECT 1 FROM participants WHERE id = ?)', params: [SETUP_KEY, id] },
-      {
-        sql: `INSERT INTO audit_log (at, event, actor_id, target, ip, result, detail)
-              SELECT ?, 'setup.first_admin', NULL, ?, ?, 'ok', '' WHERE EXISTS (SELECT 1 FROM participants WHERE id = ?)`,
-        params: [t, id, clientIp(c), id],
-      },
+      auditStatement('setup.first_admin', { at: t, target: id, ip: clientIp(c), result: 'ok' }, { sql: 'EXISTS (SELECT 1 FROM participants WHERE id = ?)', params: [id] }),
     ]);
     if (inserted.changes !== 1) return forbidden(c);
 

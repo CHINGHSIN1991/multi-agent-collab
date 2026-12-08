@@ -42,7 +42,7 @@
 
 另外有一種 401 不是認證中介層回的：登入端點在帳號或密碼錯時回 401 `INVALID_CREDENTIALS`（見 [login.md](login.md)）。它同樣帶 `WWW-Authenticate: Bearer`。用戶端要看 `code` 分辨「Token 無效」與「密碼錯」，不能只看狀態碼。先檢查成員與所屬人類的狀態，才看 Token 的期限：被停用的 AI 拿到的是一般的 401，不會得知自己的 Token 曾經有效。
 
-`c.get('me')` 是一個凍結的物件：`id`、`kind`、`name`、`code`、`role`、`roleKey`、`isAdmin`、`ownerId`、`authKind`（`device` 或 `token`）、`deviceId`、`mustChangeCredentials`（還在用初始帳號 `admin`，見 [login.md](login.md)）。它放在這個請求自己的 Context 上，不放在模組層級的變數：伺服器同時處理很多請求，共用的「目前使用者」會被別的請求蓋掉。
+`c.get('me')` 是一個凍結的物件：`id`、`kind`、`name`、`code`、`role`、`roleKey`、`isAdmin`、`ownerId`、`authKind`（`device` 或 `token`）、`deviceId`、`mustChangeCredentials`（還在用初始帳號 `admin`，見 [login.md](login.md)），以及重新驗證與第二因子用的 `authAt`、`totpPending`、`totpEnabled`、`passwordResetUntil`（見 [recovery.md](recovery.md)）。它放在這個請求自己的 Context 上，不放在模組層級的變數：伺服器同時處理很多請求，共用的「目前使用者」會被別的請求蓋掉。
 
 handler 取成員用這三個函式，不直接讀 `c.get('me')`：
 
@@ -92,4 +92,4 @@ handler 取成員用這三個函式，不直接讀 `c.get('me')`：
 
 ## `GET /api/me`
 
-回自己的基本資料：`id`、`kind`、`name`、`code`、`role`、`roleKey`、`isAdmin`、`ownerId`、`authKind`、`mustChangeCredentials`。欄位是明確列出來的，不是把資料庫的列整個回出去。
+回自己的基本資料：`id`、`kind`、`name`、`code`、`role`、`roleKey`、`isAdmin`、`ownerId`、`authKind`、`mustChangeCredentials`、`totpEnabled`、`authAt`（這台裝置最後一次驗證密碼或第二因子的時間）。欄位是明確列出來的，不是把資料庫的列整個回出去。

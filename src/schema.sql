@@ -48,7 +48,11 @@ CREATE TABLE devices (
   created_at     INTEGER NOT NULL CHECK (created_at > 0),  -- 絕對期限從這裡起算
   last_used_at   INTEGER NOT NULL DEFAULT 0 CHECK (last_used_at >= 0),  -- 閒置期限從這裡起算
   expires_at     INTEGER NOT NULL CHECK (expires_at > 0),  -- 閒置期限的終點；使用中會往後延，但不超過絕對期限
-  revoked_at     INTEGER                                   -- 登出這台
+  revoked_at     INTEGER,                                  -- 登出這台
+  -- 以下三欄是後來用 ALTER TABLE 加的，順序與寫法要和 migrations/002 一樣。
+  auth_at         INTEGER NOT NULL DEFAULT 0 CHECK (auth_at >= 0),              -- 這台最後一次驗證密碼或第二因子的時間；0＝沒有（配對來的）
+  totp_pending    INTEGER NOT NULL DEFAULT 0 CHECK (totp_pending IN (0, 1)),    -- 1＝只通過了密碼，還沒通過第二因子
+  pwd_reset_until INTEGER NOT NULL DEFAULT 0 CHECK (pwd_reset_until >= 0)       -- 救援登入後，到這個時間之前可以不帶舊密碼設新密碼
 ) STRICT;
 
 CREATE INDEX idx_devices_participant ON devices (participant_id);
@@ -107,6 +111,25 @@ CREATE TABLE pair_codes (
 
 CREATE INDEX idx_pair_codes_code ON pair_codes (code);
 CREATE INDEX idx_pair_codes_expires ON pair_codes (expires_at);
+
+-- 第二因子（TOTP，RFC 6238）。每位成員最多一組。
+-- secret 是這份結構裡唯一以「可以還原」的形式存放的秘密：伺服器每次驗證都要用它算代碼，沒辦法只存雜湊。
+CREATE TABLE totp (
+  participant_id TEXT PRIMARY KEY REFERENCES participants (id),
+  secret         TEXT NOT NULL CHECK (length(secret) > 0),  -- base32
+  created_at     INTEGER NOT NULL CHECK (created_at > 0),
+  enabled_at     INTEGER,                                   -- NULL＝還在設定中，驗過第一組代碼才啟用
+  last_step      INTEGER NOT NULL DEFAULT 0 CHECK (last_step >= 0)  -- 最後用過的時間窗；同一組代碼不能用兩次
+) STRICT;
+
+-- 一次性的備用碼，只存雜湊。
+CREATE TABLE totp_backup_codes (
+  code_hash      TEXT PRIMARY KEY,
+  participant_id TEXT NOT NULL REFERENCES participants (id),
+  used_at        INTEGER
+) STRICT;
+
+CREATE INDEX idx_totp_backup_person ON totp_backup_codes (participant_id);
 
 CREATE TABLE rescue_links (
   id             TEXT PRIMARY KEY,
@@ -169,7 +192,7 @@ CREATE TABLE app_settings (
   value TEXT NOT NULL
 ) STRICT;
 
--- 稽核紀錄（SECURITY-REVIEW 的 S-15）：認證事件與權限異動。只增不改；擋 UPDATE／DELETE 的觸發器在 Day 7 加。
+-- 稽核紀錄（SECURITY-REVIEW 的 S-15）：認證事件與權限異動。只增不改：下面兩個觸發器擋掉 UPDATE 與 DELETE。
 -- actor_id、target 故意不設外鍵：登入失敗的對象可能根本不存在，而且紀錄不該因為別張表的狀態而寫不進去。
 CREATE TABLE audit_log (
   id       INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -185,6 +208,26 @@ CREATE TABLE audit_log (
 CREATE INDEX idx_audit_at ON audit_log (at);
 CREATE INDEX idx_audit_event ON audit_log (event, at);
 CREATE INDEX idx_audit_actor ON audit_log (actor_id, at);
+
+-- 擋的是「經由這個程式的任何一條路」：SQL 注入、寫錯的程式、之後新增的功能都改不了既有的紀錄。
+-- 擋不了拿得到資料庫檔的人（他可以先 DROP TRIGGER）；那要靠主機的權限與異地備份。
+CREATE TRIGGER audit_log_no_update BEFORE UPDATE ON audit_log
+BEGIN
+  SELECT RAISE(ABORT, 'audit_log is append-only');
+END;
+
+CREATE TRIGGER audit_log_no_delete BEFORE DELETE ON audit_log
+BEGIN
+  SELECT RAISE(ABORT, 'audit_log is append-only');
+END;
+
+-- INSERT OR REPLACE 會先刪掉編號相同的那一列再寫入，而且不會觸發上面 DELETE 的觸發器（SQLite 預設不遞迴觸發）。
+-- 所以另外擋「寫入一個已經存在的編號」。一般的寫入不指定編號，不受影響。
+CREATE TRIGGER audit_log_no_replace BEFORE INSERT ON audit_log
+WHEN EXISTS (SELECT 1 FROM audit_log WHERE id = NEW.id)
+BEGIN
+  SELECT RAISE(ABORT, 'audit_log is append-only');
+END;
 
 -- 只給本人看的安全通知（例如「有新的裝置登入了你的帳號」）。寫入的人是伺服器，本人只能讀與標為已讀。
 CREATE TABLE account_notices (

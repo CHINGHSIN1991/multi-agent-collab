@@ -11,27 +11,27 @@
 
 ## 要做的事
 
-- [ ] `src/audit.js`：
+- [x] `src/audit.js`：
   - `audit(event, { actor, target, ip, result, detail })` 寫入 `audit_log`。
   - 表只允許 INSERT。用資料庫觸發器擋掉 UPDATE 與 DELETE。
   - `detail` 不得包含 Token、密碼、代碼的原文。寫一個檢查函式，內容像憑證就丟出錯誤。
   - `GET /api/admin/audit`（管理員）：可依事件類型、成員、時間範圍查詢，分頁。
   - 回頭把 Day 5、6 中直接寫表的地方改成呼叫這個模組。
-- [ ] 事件清單（先定義常數，之後每天新增功能時補進來）：`login.ok`、`login.fail`、`device.new`、`device.logout`、`password.change`、`rescue.use`、`invite.create`、`invite.use`、`totp.enable`、`totp.disable`、`admin.transfer`、`member.disable`。
-- [ ] 改密碼 `PUT /api/me/password`：
+- [x] 事件清單（先定義常數，之後每天新增功能時補進來）：`login.ok`、`login.fail`、`device.new`、`device.logout`、`password.change`、`rescue.use`、`invite.create`、`invite.use`、`totp.enable`、`totp.disable`、`admin.transfer`、`member.disable`。
+- [x] 改密碼 `PUT /api/me/password`：
   - 要求舊密碼。
   - 成功後登出其他所有裝置、作廢未完成的配對。
-- [ ] 主機救援：
+- [x] 主機救援：
   - `scripts/admin-rescue.js`：直接操作資料庫，產生一次性連結，15 分鐘有效，只給管理員。
   - `POST /api/auth/rescue`：成功後登出該帳號其他所有裝置，30 分鐘內可不用舊密碼設新密碼。
   - 救援登入會略過 TOTP（否則遺失驗證器就永遠進不來），所以要寫稽核並通知。
-- [ ] TOTP：
+- [x] TOTP：
   - `POST /api/me/totp/setup` 回密鑰與 `otpauth://` 網址；`POST /api/me/totp/enable` 驗證一組代碼後啟用。
   - 用 `node:crypto` 的 HMAC-SHA1 自己實作（約 30 行），接受前後各一個時間窗。
   - 同一組代碼不能用兩次（記下最後用過的時間窗）。
   - 管理員必須啟用才能做敏感操作。密碼登入成功後若已啟用 TOTP，要求第二步。
   - 產生 10 組一次性備用碼，只存雜湊。
-- [ ] `requireRecentAuth(me, minutes)`：敏感操作要求最近 N 分鐘內驗證過密碼或 TOTP。今天先套用在改密碼與停用 TOTP。
+- [x] `requireRecentAuth(me, minutes)`：敏感操作要求最近 N 分鐘內驗證過密碼或 TOTP。今天先套用在改密碼與停用 TOTP。
 
 ## 驗收標準
 
@@ -42,15 +42,15 @@
 
 ## 濫用情境測試
 
-- [ ] 對 `audit_log` 執行 UPDATE 或 DELETE：被資料庫拒絕。
-- [ ] 一般成員呼叫 `GET /api/admin/audit`：回 403。
-- [ ] 稽核紀錄的 `detail` 中搜尋今天測試用過的所有密碼與 Token：找不到。
-- [ ] 改密碼時不帶舊密碼、或帶錯的：失敗。
-- [ ] 救援連結用第二次：失敗。對非管理員帳號產生救援連結：腳本拒絕。
-- [ ] 同一組 TOTP 代碼在 30 秒內用兩次：第二次失敗。
-- [ ] TOTP 連錯 5 次：進入延遲（沿用 Day 5 的機制）。
-- [ ] 已啟用 TOTP 的帳號，只通過密碼那一步時拿到的憑證不能呼叫任何其他 API。
-- [ ] 距上次驗證超過 N 分鐘時做敏感操作：回 403 `REAUTH_REQUIRED`。
+- [x] 對 `audit_log` 執行 UPDATE 或 DELETE：被資料庫拒絕。
+- [x] 一般成員呼叫 `GET /api/admin/audit`：回 403。
+- [x] 稽核紀錄的 `detail` 中搜尋今天測試用過的所有密碼與 Token：找不到。
+- [x] 改密碼時不帶舊密碼、或帶錯的：失敗。
+- [x] 救援連結用第二次：失敗。對非管理員帳號產生救援連結：腳本拒絕。
+- [x] 同一組 TOTP 代碼在 30 秒內用兩次：第二次失敗。
+- [x] TOTP 連錯 5 次：進入延遲（沿用 Day 5 的機制）。
+- [x] 已啟用 TOTP 的帳號，只通過密碼那一步時拿到的憑證不能呼叫任何其他 API。
+- [x] 距上次驗證超過 N 分鐘時做敏感操作：回 403 `REAUTH_REQUIRED`。
 
 ## 需要關注的知識點
 

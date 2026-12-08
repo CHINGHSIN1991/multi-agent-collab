@@ -10,7 +10,7 @@
 import { auditStatement } from '../audit.js';
 import { ApiError } from '../errors.js';
 import { deviceNoticeStatement } from '../notices.js';
-import { requireHuman } from './authenticate.js';
+import { TOTP_PENDING_TTL_MS, requireHuman } from './authenticate.js';
 import { TOKEN_PREFIX, hashToken, newToken, randId } from './tokens.js';
 
 const HOUR_MS = 3_600_000;
@@ -61,7 +61,7 @@ export function deviceLabel(userAgent) {
  * 產生一組新的裝置登入。只是算出值，還沒有寫進資料庫。
  * token 是原文，只會出現在回給用戶端的那一個回應裡；資料庫只存 tokenHash。
  */
-export async function prepareDevice({ t, lifetime, label = '' }) {
+export async function prepareDevice({ t, lifetime, label = '', authAt = t, totpPending = false, passwordResetUntil = 0 }) {
   const token = newToken(TOKEN_PREFIX.device);
   const absoluteExpiresAt = t + lifetime.maxAgeMs;
   return {
@@ -70,8 +70,13 @@ export async function prepareDevice({ t, lifetime, label = '' }) {
     deviceId: randId('dev'),
     label,
     createdAt: t,
-    expiresAt: Math.min(t + lifetime.idleMs, absoluteExpiresAt),
+    // 還沒通過第二因子的登入只有很短的固定期限（見 authenticate.js）；通過之後才換成一般的閒置期限。
+    expiresAt: totpPending ? t + TOTP_PENDING_TTL_MS : Math.min(t + lifetime.idleMs, absoluteExpiresAt),
     absoluteExpiresAt,
+    // 這次登入有沒有驗證密碼或第二因子（requireRecentAuth() 看這個）。還在等第二因子的不算。
+    authAt: totpPending ? 0 : authAt,
+    totpPending,
+    passwordResetUntil,
   };
 }
 
@@ -81,18 +86,19 @@ export async function prepareDevice({ t, lifetime, label = '' }) {
  *
  * @param {object} device prepareDevice() 的結果
  * @param {object} context
+ * @param {string} context.participantId 這台裝置的主人
  * @param {string} context.ip   這次登入的來源
- * @param {'password'|'invite'|'pair'} context.via 用哪一種方式登入的
+ * @param {'password'|'invite'|'pair'|'rescue'} context.via 用哪一種方式登入的
  */
-export function newDeviceFollowUps(device, { ip, via }) {
+export function newDeviceFollowUps(device, { participantId, ip, via }) {
   const { deviceId, createdAt: at, label } = device;
   return [
-    {
-      // actor_id 從裝置那一列取：配對時，發出裝置的那個請求並不知道（也不該由它指定）成員是誰。
-      sql: `INSERT INTO audit_log (at, event, actor_id, target, ip, result, detail)
-            SELECT ?, 'device.new', participant_id, id, ?, 'ok', ? FROM devices WHERE id = ?`,
-      params: [at, ip, `via ${via}`, deviceId],
-    },
+    // 條件裡同時比對成員：裝置屬於誰由建立它的那個敘述決定，這裡只是照著寫，對不上就不寫。
+    auditStatement(
+      'device.new',
+      { at, actorId: participantId, target: deviceId, ip, result: 'ok', detail: `via ${via}` },
+      { sql: 'EXISTS (SELECT 1 FROM devices WHERE id = ? AND participant_id = ?)', params: [deviceId, participantId] },
+    ),
     deviceNoticeStatement('device.new', { deviceId, at, detail: { deviceId, label, ip, via } }),
   ];
 }
@@ -106,11 +112,11 @@ export function newDeviceFollowUps(device, { ip, via }) {
 export function issueDeviceStatements(device, { participantId, ip, via }) {
   return [
     {
-      sql: `INSERT INTO devices (id, participant_id, token_hash, label, created_at, last_used_at, expires_at)
-            SELECT ?, id, ?, ?, ?, ?, ? FROM participants WHERE id = ? AND kind = 'human' AND status = 'active'`,
-      params: [device.deviceId, device.tokenHash, device.label, device.createdAt, device.createdAt, device.expiresAt, participantId],
+      sql: `INSERT INTO devices (id, participant_id, token_hash, label, created_at, last_used_at, expires_at, auth_at, totp_pending)
+            SELECT ?, id, ?, ?, ?, ?, ?, ?, ? FROM participants WHERE id = ? AND kind = 'human' AND status = 'active'`,
+      params: [device.deviceId, device.tokenHash, device.label, device.createdAt, device.createdAt, device.expiresAt, device.authAt, device.totpPending ? 1 : 0, participantId],
     },
-    ...newDeviceFollowUps(device, { ip, via }),
+    ...newDeviceFollowUps(device, { participantId, ip, via }),
   ];
 }
 
@@ -123,6 +129,8 @@ export function loginResponse(device, member) {
     absoluteExpiresAt: device.absoluteExpiresAt,
     member: { id: member.id, name: member.name, isAdmin: member.isAdmin },
     mustChangeCredentials: member.mustChangeCredentials,
+    // true：這組登入只通過了密碼。在 POST /api/auth/totp 送出代碼之前，其他 API 都回 403 SECOND_FACTOR_REQUIRED。
+    totpRequired: device.totpPending,
   };
 }
 
@@ -143,11 +151,11 @@ export function register(app, deps) {
   async function revoke(c, me, deviceId, detail) {
     const t = now();
     const [, , revoked] = await db.batch([
-      {
-        sql: `INSERT INTO audit_log (at, event, actor_id, target, ip, result, detail)
-              SELECT ?, 'device.logout', ?, id, ?, 'ok', ? FROM devices WHERE id = ? AND participant_id = ? AND revoked_at IS NULL`,
-        params: [t, me.id, clientIp(c), detail, deviceId, me.id],
-      },
+      auditStatement(
+        'device.logout',
+        { at: t, actorId: me.id, target: deviceId, ip: clientIp(c), result: 'ok', detail },
+        { sql: 'EXISTS (SELECT 1 FROM devices WHERE id = ? AND participant_id = ? AND revoked_at IS NULL)', params: [deviceId, me.id] },
+      ),
       {
         sql: `DELETE FROM pair_codes
                WHERE participant_id = ? AND used_at IS NULL
@@ -159,13 +167,13 @@ export function register(app, deps) {
     return revoked.changes === 1;
   }
 
-  // 自己還有效的裝置。已登出、已過期的不列：它們已經不能用了，留在清單上只會讓人看不出哪幾台要處理。
+  // 自己還有效的裝置。還在等第二因子的不列（它還不算登入，十分鐘內沒完成就失效）。已登出、已過期的也不列：它們已經不能用了，留在清單上只會讓人看不出哪幾台要處理。
   app.get('/api/devices', async (c) => {
     const me = requireHuman(c);
     const t = now();
     const rows = await db.all(
       `SELECT id, label, created_at, last_used_at, expires_at FROM devices
-        WHERE participant_id = ? AND revoked_at IS NULL AND expires_at > ? AND max(last_used_at, created_at) > ? AND created_at > ?
+        WHERE participant_id = ? AND revoked_at IS NULL AND totp_pending = 0 AND expires_at > ? AND max(last_used_at, created_at) > ? AND created_at > ?
         ORDER BY created_at DESC, id`,
       [me.id, t, t - idleMs, t - maxAgeMs],
     );
